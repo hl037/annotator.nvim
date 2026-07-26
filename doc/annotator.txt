@@ -1,0 +1,276 @@
+*annotator.txt*    Annotate zones of a file with persistent, re-locatable anchors
+
+==============================================================================
+CONTENTS                                                       *annotator*
+
+    1. Introduction .......................... |annotator-introduction|
+    2. Setup .................................. |annotator-setup|
+    3. Configuration .......................... |annotator-config|
+    4. Commands ............................... |annotator-commands|
+    5. Keymaps ................................. |annotator-keymaps|
+    6. Anchors and relocation ................. |annotator-anchors|
+    7. Agent export and feedback .............. |annotator-agent|
+    8. Lua API .................................. |annotator-api|
+    9. Health .................................. |annotator-health|
+
+==============================================================================
+1. Introduction                                   *annotator-introduction*
+
+annotator.nvim lets you annotate zones of a file (not diffs) with anchors
+that can survive external edits (e.g. an AI coding agent editing the file
+outside your session), browse annotations in a synced side window, and
+export/import annotation state to/from an AI coding agent.
+
+Annotations are stored per-project in a JSON store file and are NOT tied to
+git or to a diff view — they describe zones of the file as it exists on
+disk, at any point in time.
+
+==============================================================================
+2. Setup                                                 *annotator-setup*
+
+annotator.nvim is dependency-manager agnostic. It exposes a single
+>lua
+    require("annotator").setup({ --[[ opts, see |annotator-config| ]] })
+<
+entry point. Call it once, however your plugin manager loads plugins.
+
+vim-plug: >vim
+    Plug 'hl037/annotator.nvim'
+<
+then, anywhere after `plug#end()` in your init.vim/init.lua: >lua
+    require("annotator").setup({})
+<
+
+lazy.nvim: >lua
+    {
+      "hl037/annotator.nvim",
+      opts = {},
+    }
+<
+(lazy.nvim calls `setup(opts)` automatically when `opts` is present.) For
+full control, or to lazy-load on `keys`/`ft`/`cmd`: >lua
+    {
+      "hl037/annotator.nvim",
+      config = function()
+        require("annotator").setup({})
+      end,
+    }
+<
+
+==============================================================================
+3. Configuration                                        *annotator-config*
+
+Defaults (see `lua/annotator/config.lua`): >lua
+    require("annotator").setup({
+      anchor = {
+        -- name of the registered stop criterion (see |annotator-anchors|)
+        criterion = "unique_bytes",
+        criterion_opts = { min_unique_bytes = 40 },
+        -- lines grown per side, per growth iteration
+        grow_step = 1,
+        -- optional set of treesitter node type names to walk up to when
+        -- computing the growth ceiling; nil = immediate enclosing node
+        ceiling_node_types = nil,
+      },
+      types = {
+        todo     = { hl = "AnnotatorTodo",     shortcut = "t" },
+        question = { hl = "AnnotatorQuestion", shortcut = "q" },
+        reviewed = { hl = "AnnotatorReviewed", shortcut = "r" },
+        handled  = { hl = "AnnotatorHandled",  shortcut = "h" },
+        -- optional per-type direct keymap, e.g.:
+        -- fixme = { hl = "AnnotatorFixme", shortcut = "f", keymap = "<leader>afx" },
+      },
+      -- "select" uses vim.ui.select (default); "getchar" reads a single
+      -- raw keystroke matched against each type's `shortcut`
+      type_menu_style = "select",
+      merge = {
+        comment_separator = "\n---\n",
+      },
+      keymaps = {
+        create          = "<leader>aa",
+        extend_forward  = "<leader>af",
+        extend_backward = "<leader>ab",
+        edit_comment    = "<leader>ac",
+      },
+      store = {
+        path = vim.fn.getcwd() .. "/.annotator/store.json",
+        export_path = vim.fn.getcwd() .. "/.annotator/export.md",
+        export_format = "markdown", -- "markdown" | "json"
+        -- nil/absent = export all types; otherwise a list of type names
+        export_types = nil,
+        feedback_path = vim.fn.getcwd() .. "/.annotator/feedback.json",
+        debounce_ms = 300,
+      },
+      explorer = {
+        width = 42,
+        position = "right", -- "left" | "right"
+      },
+    })
+<
+Custom types can be added freely; each needs a unique `hl` highlight group
+name and a single-character `shortcut` (used by the `getchar` type-menu
+style and shown in the `vim.ui.select` menu). A type can also set its own
+`keymap`: a dedicated normal+visual mode mapping that creates an
+annotation of that type directly, without going through the type-selection
+prompt at all — see |annotator-keymaps|.
+
+==============================================================================
+4. Commands                                            *annotator-commands*
+
+`:AnnotatorExplorerToggle`   Toggle the annotation explorer side window for
+                              the current buffer.
+`:AnnotatorExport`           Regenerate the agent export file on demand.
+`:AnnotatorApplyFeedback`    Apply pending agent feedback transitions from
+                              `store.feedback_path` (see |annotator-agent|).
+
+==============================================================================
+5. Keymaps                                              *annotator-keymaps*
+
+Buffer-local, configurable via `opts.keymaps`. Operate on the annotation
+under/around the cursor. Defaults:
+
+    <leader>aa   Create annotation at cursor (normal mode) or over the
+                 visual selection (visual mode). Prompts for a type via
+                 `type_menu_style` if not given explicitly.
+    <leader>af   Extend the *previous* annotation's end boundary forward
+                 to the cursor. Merges into any annotation it now overlaps
+                 (keeping the extended annotation's type, concatenating
+                 both comments).
+    <leader>ab   Extend the *next* annotation's start boundary backward to
+                 the cursor. Same merge behavior as above.
+    <leader>ac   Open a floating editor for the comment of the annotation
+                 under the cursor.
+
+Additionally, any type with a `keymap` set in `opts.types` (see
+|annotator-config|) gets its own normal+visual mode mapping that creates
+an annotation of that type directly, skipping the type-selection prompt:
+>lua
+    require("annotator").setup({
+      types = {
+        fixme = { hl = "AnnotatorFixme", shortcut = "f", keymap = "<leader>afx" },
+      },
+    })
+<
+`<leader>afx` then behaves exactly like `<leader>aa` (cursor line in normal
+mode, selection in visual mode) but always creates a `fixme` annotation.
+
+==============================================================================
+6. Anchors and relocation                                *annotator-anchors*
+
+Each annotation's anchor stores verbatim context lines around its zone,
+grown outward until a configurable stop criterion is satisfied, capped by
+the enclosing treesitter node (if a parser is available for the buffer) so
+growth never runs away. If the criterion is never satisfied before that
+ceiling, the anchor falls back to the whole enclosing zone and is marked
+low-confidence.
+
+The bundled criterion is `unique_bytes`: grows until at least
+`criterion_opts.min_unique_bytes` distinct byte values appear in the
+accumulated context. Custom criteria can be registered: >lua
+    require("annotator.anchor.criteria").register("my_criterion", function(context, opts)
+      -- context: string[] of the currently accumulated lines
+      -- return true once your stop condition is satisfied
+      return true
+    end)
+<
+then referenced via `anchor.criterion = "my_criterion"`.
+
+On buffer load, annotations without a live in-session extmark are
+relocated via an exact-match fast path: if the anchor content is found
+verbatim exactly once in the buffer, the zone is recomputed from that
+match. If it's not found, or found more than once, the annotation is
+marked `orphan` and needs manual re-anchoring (fuzzy/structural relocation
+is out of scope for this version).
+
+==============================================================================
+7. Agent export and feedback                                *annotator-agent*
+
+The export file (`store.export_path`) is a derived, regenerable rendering
+of the store meant to be handed to an AI coding agent as context. Each
+entry is headed with its stable annotation id so the agent can reference
+it back. Regenerate on demand with `:AnnotatorExport`, or call
+`require("annotator.persist.export").regenerate(cfg, { types = {...} })`
+directly to export only a subset of types for a specific agent invocation.
+
+An external agent reports back which annotations it handled by writing a
+JSON file at `store.feedback_path`: >json
+    [ { "id": "a_1a2b3c4d", "type": "handled" },
+      { "id": "a_5e6f7890", "type": "dismissed" } ]
+<
+Run `:AnnotatorApplyFeedback` to apply it (also checked automatically, at
+negligible cost, on `FocusGained`/`BufEnter`). Applying consumes (deletes)
+the feedback file so a later agent run won't double-apply it. Unknown ids
+are skipped with a warning, not an error.
+
+==============================================================================
+8. Lua API                                                    *annotator-api*
+
+The default keymaps (see |annotator-keymaps|) are thin wrappers around
+`require("annotator.keymaps")`. For a mapping dedicated to a single custom
+type, prefer setting `keymap` on that type in `opts.types` (see
+|annotator-keymaps|) — it wires up both normal and visual mode correctly
+for you. Call these functions directly only for cases that don't fit that
+declarative form (conditional logic, a mapping that isn't buffer-local,
+etc).
+
+`keymaps.create({bufnr}, {opts}, {zone})`                *annotator.keymaps.create*
+    Create an annotation.
+    - {bufnr}: buffer number.
+    - {opts}: `{ type = "..." }` or `nil`. When `opts.type` is omitted, the
+      type-selection prompt is shown (per `type_menu_style`).
+    - {zone}: `{ start_line, end_line }` (1-indexed, inclusive) or `nil` to
+      use the cursor line.
+
+`keymaps.create_visual({type_name})`             *annotator.keymaps.create_visual*
+    Create an annotation over the current `'<`/`'>` visual marks.
+    - {type_name}: fixed type to use, or `nil` to prompt as usual.
+
+    Must be invoked right after Visual mode has been left (so the marks
+    are set) — bind it via `<Esc><Cmd>`, as the per-type `keymap` option
+    does internally: >lua
+        vim.keymap.set("x", "<leader>afx",
+          "<Esc><Cmd>lua require('annotator.keymaps').create_visual('fixme')<CR>")
+<
+
+`keymaps.extend_forward({bufnr})`              *annotator.keymaps.extend_forward*
+`keymaps.extend_backward({bufnr})`            *annotator.keymaps.extend_backward*
+    Extend the previous/next annotation's boundary to the cursor line,
+    merging into any annotation it now overlaps. See |annotator-keymaps|.
+
+`keymaps.edit_comment({bufnr})`                  *annotator.keymaps.edit_comment*
+    Open the floating comment editor for the annotation under the cursor.
+
+`keymaps.find_at_cursor({bufnr}, {cursor_line})` *annotator.keymaps.find_at_cursor*
+    Return the `Annotation` whose zone contains `cursor_line` in `bufnr`,
+    or `nil`. Useful to build custom commands/statusline info keyed off the
+    annotation under the cursor.
+
+Other modules worth knowing about when scripting around annotator:
+
+`require("annotator.store").global`                        *annotator.store.global*
+    The live in-memory store (`add`, `remove`, `get`, `for_file`,
+    `update_comment`, `set_state`). See `lua/annotator/store.lua`.
+
+`require("annotator.anchor.criteria").register(name, fn)` ~
+    Register a custom anchor stop criterion. See |annotator-anchors|.
+
+`require("annotator.persist.export").regenerate(cfg, opts)` ~
+    Regenerate the agent export file, optionally filtered by
+    `opts.types`. See |annotator-agent|.
+
+`require("annotator.persist.feedback").apply(cfg)` ~
+    Apply pending agent feedback programmatically (what
+    `:AnnotatorApplyFeedback` calls). See |annotator-agent|.
+
+`require("annotator.explorer")`                                *annotator.explorer*
+    `open({bufnr})`, `close()`, `toggle({bufnr})`, `is_open()`.
+
+==============================================================================
+9. Health                                                  *annotator-health*
+
+Run `:checkhealth annotator` to verify: Neovim version, `vim.json`/`vim.uv`
+availability, that the store directory is writable, and whether a
+treesitter parser is available for the current buffer (non-fatal if not;
+anchor growth simply falls back to whole-buffer ceiling).
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
