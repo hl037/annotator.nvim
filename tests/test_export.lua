@@ -18,6 +18,7 @@ T["setup"] = MiniTest.new_set({
   hooks = {
     pre_case = function()
       store.global = store.Store.new()
+      require("annotator.undo").clear()
     end,
   },
 })

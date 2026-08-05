@@ -16,6 +16,16 @@ function M.attach(bufnr, annotation)
     end_col = 0,
     hl_group = type_def and type_def.hl or nil,
     hl_eol = true,
+    -- Without explicit gravity, Neovim's defaults (right_gravity=true,
+    -- end_right_gravity=false) can make the start/end positions *cross*
+    -- when a line strictly inside the zone is replaced in place (a
+    -- same-line-count `nvim_buf_set_lines` edit deletes+reinserts that
+    -- line, and both marks gravitate toward the insertion point from
+    -- opposite sides). Pinning the start left and the end right keeps
+    -- the zone stable across in-place edits and correctly growing/
+    -- shrinking across edits outside it.
+    right_gravity = false,
+    end_right_gravity = true,
   })
   M._by_id[annotation.id] = { bufnr = bufnr, mark_id = mark_id }
 end

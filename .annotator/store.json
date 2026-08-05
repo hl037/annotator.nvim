@@ -1,1 +1,1 @@
-{"files":{"foo.lua":{"annotations":[{"state":"active","created_at":1785085068,"updated_at":1785085068,"type":"todo","zone":{"end_line":1,"start_line":1},"file":"foo.lua","comment":"export me","id":"a_6a663c8cde20a822e"}]}},"version":1}
+{"files":{"/tmp/annotator_undo_h.lua":{"annotations":[{"type":"todo","zone":{"end_line":2,"start_line":2},"id":"a_6a7336b72fea0928d","file":"/tmp/annotator_undo_h.lua","state":"active","updated_at":1785935543,"comment":"","created_at":1785935543}]}},"version":1}

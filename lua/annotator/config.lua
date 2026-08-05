@@ -10,16 +10,28 @@ M.defaults = {
     -- optional set of treesitter node type names to walk up to when
     -- computing the growth ceiling; nil = use the immediate enclosing node
     ceiling_node_types = nil,
+    -- debounce (ms) before rebuilding an annotation's anchor after a live
+    -- edit touches its zone, so rapid typing doesn't rebuild on every keystroke
+    live_rebuild_debounce_ms = 250,
   },
-  -- Each type's `keymap` (optional) binds a dedicated normal+visual mode
-  -- mapping that creates an annotation of that type directly, bypassing
-  -- the type-selection prompt entirely.
-  types = {
-    todo = { hl = "AnnotatorTodo", shortcut = "t" },
-    question = { hl = "AnnotatorQuestion", shortcut = "q" },
-    reviewed = { hl = "AnnotatorReviewed", shortcut = "r" },
-    handled = { hl = "AnnotatorHandled", shortcut = "h" },
-  },
+  -- No types are defined by default — annotator ships with none. Add your
+  -- own under `opts.types`. Each entry:
+  --   - `hl` (optional): highlight for this type's zone. One of:
+  --       nil                    -> no highlight
+  --       "ExistingGroupName"    -> use that group as-is, don't declare it
+  --       { ...attrs }           -> declare a group (name auto-generated
+  --                                 from the type's key, e.g. "reviewed"
+  --                                 -> "AnnotatorReviewed") with these
+  --                                 attributes (passed to nvim_set_hl)
+  --       { name = "X", ...attrs } -> declare group `X` with these attributes
+  --   - `keymap` (optional): dedicated normal+visual mode mapping that
+  --     creates an annotation of this type directly, bypassing the
+  --     type-selection prompt entirely.
+  --   - `shortcut` (optional): single character shown in / matched by the
+  --     type-selection prompt (see `type_menu_style` below).
+  --   - `comment_at_creation` (optional, default false): open the comment
+  --     editor immediately after creating an annotation of this type.
+  types = {},
   -- "select" uses vim.ui.select (default, compatible with dressing.nvim /
   -- telescope-ui-select overrides); "getchar" reads a single raw keystroke
   -- matched against each type's `shortcut` for faster selection.
@@ -27,11 +39,19 @@ M.defaults = {
   merge = {
     comment_separator = "\n---\n",
   },
-  keymaps = {
-    create = "<leader>aa",
-    extend_forward = "<leader>af",
-    extend_backward = "<leader>ab",
-    edit_comment = "<leader>ac",
+  -- No keymaps are bound by default. Add the ones you want under
+  -- `opts.keymaps` (all operate on the annotation under/around the
+  -- cursor, except `create`/`relocate` which use the cursor line/visual
+  -- selection):
+  --   create, extend_forward, extend_backward, shrink_forward,
+  --   shrink_backward, edit_comment, delete, relocate
+  keymaps = {},
+  -- Highlight for annotations whose relocation failed on load (see
+  -- |annotator-anchors|): shown on their explorer entry (they have no
+  -- live buffer position to highlight). Same shape as a type's `hl`:
+  -- nil/string/{...attrs}/{name=..., ...attrs}.
+  orphan = {
+    hl = { link = "DiagnosticError" },
   },
   store = {
     path = vim.fn.getcwd() .. "/.annotator/store.json",
@@ -45,6 +65,10 @@ M.defaults = {
   explorer = {
     width = 42,
     position = "right", -- "left" | "right"
+    -- open the explorer window automatically on the first mutating
+    -- annotator operation (create/extend/shrink/delete/comment edit/undo/
+    -- redo) in a buffer, if it isn't open yet
+    auto_open = true,
   },
 }
 

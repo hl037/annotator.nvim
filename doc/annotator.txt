@@ -3,20 +3,20 @@
 ==============================================================================
 CONTENTS                                                       *annotator*
 
-    1. Introduction .......................... |annotator-introduction|
+    1. Introduction ........................... |annotator-introduction|
     2. Setup .................................. |annotator-setup|
     3. Configuration .......................... |annotator-config|
     4. Commands ............................... |annotator-commands|
-    5. Keymaps ................................. |annotator-keymaps|
-    6. Anchors and relocation ................. |annotator-anchors|
+    5. Keymaps ................................ |annotator-keymaps|
+    6. Anchors, relocation and live tracking ... |annotator-anchors|
     7. Agent export and feedback .............. |annotator-agent|
-    8. Lua API .................................. |annotator-api|
-    9. Health .................................. |annotator-health|
+    8. Lua API ................................ |annotator-api|
+    9. Health ................................. |annotator-health|
 
 ==============================================================================
 1. Introduction                                   *annotator-introduction*
 
-annotator.nvim lets you annotate zones of a file (not diffs) with anchors
+annotator.nvim lets you annotate zones of a file with anchors
 that can survive external edits (e.g. an AI coding agent editing the file
 outside your session), browse annotations in a synced side window, and
 export/import annotation state to/from an AI coding agent.
@@ -60,7 +60,10 @@ full control, or to lazy-load on `keys`/`ft`/`cmd`: >lua
 ==============================================================================
 3. Configuration                                        *annotator-config*
 
-Defaults (see `lua/annotator/config.lua`): >lua
+annotator.nvim ships with **no default types and no default keymaps** —
+until you configure some, there's nothing to highlight and no key does
+anything. Everything is opt-in. Full defaults (see
+`lua/annotator/config.lua`): >lua
     require("annotator").setup({
       anchor = {
         -- name of the registered stop criterion (see |annotator-anchors|)
@@ -71,27 +74,22 @@ Defaults (see `lua/annotator/config.lua`): >lua
         -- optional set of treesitter node type names to walk up to when
         -- computing the growth ceiling; nil = immediate enclosing node
         ceiling_node_types = nil,
+        -- debounce before a live edit *inside* an annotation's zone
+        -- triggers rebuilding its anchor (see |annotator-anchors|)
+        live_rebuild_debounce_ms = 250,
       },
-      types = {
-        todo     = { hl = "AnnotatorTodo",     shortcut = "t" },
-        question = { hl = "AnnotatorQuestion", shortcut = "q" },
-        reviewed = { hl = "AnnotatorReviewed", shortcut = "r" },
-        handled  = { hl = "AnnotatorHandled",  shortcut = "h" },
-        -- optional per-type direct keymap, e.g.:
-        -- fixme = { hl = "AnnotatorFixme", shortcut = "f", keymap = "<leader>afx" },
-      },
-      -- "select" uses vim.ui.select (default); "getchar" reads a single
-      -- raw keystroke matched against each type's `shortcut`
+      types = {}, -- see below for the shape of a type entry
+      -- "select" uses vim.ui.select (default); "getchar" echoes the
+      -- available shortcuts (e.g. "Annotator type? t=todo  q=question")
+      -- then blocks for a single raw keystroke matched against each
+      -- type's `shortcut`; <CR> toggles the explorer window instead of
+      -- creating anything; any other unbound key cancels with a warning
+      -- instead of silently doing nothing
       type_menu_style = "select",
       merge = {
         comment_separator = "\n---\n",
       },
-      keymaps = {
-        create          = "<leader>aa",
-        extend_forward  = "<leader>af",
-        extend_backward = "<leader>ab",
-        edit_comment    = "<leader>ac",
-      },
+      keymaps = {}, -- see |annotator-keymaps| for the available keys
       store = {
         path = vim.fn.getcwd() .. "/.annotator/store.json",
         export_path = vim.fn.getcwd() .. "/.annotator/export.md",
@@ -104,21 +102,84 @@ Defaults (see `lua/annotator/config.lua`): >lua
       explorer = {
         width = 42,
         position = "right", -- "left" | "right"
+        -- open the explorer automatically on the first mutating
+        -- annotator operation in a buffer (create/extend/shrink/delete/
+        -- comment edit/undo/redo), if it isn't already open; set to
+        -- false to only ever open it via :AnnotatorExplorerToggle
+        auto_open = true,
+      },
+      -- highlight for annotations whose relocation failed on load (see
+      -- |annotator-anchors|); same shape as a type's `hl` above
+      orphan = {
+        hl = { link = "DiagnosticError" },
       },
     })
 <
-Custom types can be added freely; each needs a unique `hl` highlight group
-name and a single-character `shortcut` (used by the `getchar` type-menu
-style and shown in the `vim.ui.select` menu). A type can also set its own
-`keymap`: a dedicated normal+visual mode mapping that creates an
-annotation of that type directly, without going through the type-selection
-prompt at all — see |annotator-keymaps|.
+Each entry under `types` accepts:
+    `hl`          Highlight for this type's zone. One of:
+                     - omitted/`nil`         -> no highlight at all
+                     - `"ExistingGroupName"`  -> use that group as-is,
+                                                 don't declare it
+                     - `{ ...attrs }`         -> declare a group (name
+                                                 auto-generated from the
+                                                 type's key, e.g. `reviewed`
+                                                 -> `AnnotatorReviewed`)
+                                                 with these attributes
+                                                 (passed straight to
+                                                 `nvim_set_hl`)
+                     - `{ name = "X", ...attrs }` -> declare group `X`
+                                                 with these attributes
+    `keymap`      Optional dedicated normal+visual mode mapping that
+                  creates an annotation of this type directly, bypassing
+                  the type-selection prompt entirely.
+    `shortcut`    Optional single character shown in / matched by the
+                  type-selection prompt (per `type_menu_style`).
+    `comment_at_creation`  Optional, default `false`. Open the comment
+                  editor (as if `keymaps.edit_comment` had been pressed)
+                  immediately after creating an annotation of this type.
+
+Quick start — a copy-pasteable starting config close to what earlier
+versions of this plugin shipped as built-in defaults: >lua
+    require("annotator").setup({
+      types = {
+        todo     = { hl = { bg = "#3b2f00" }, shortcut = "t", keymap = "<leader>at" },
+        question = { hl = { bg = "#1f2937" }, shortcut = "q", keymap = "<leader>aq" },
+        reviewed = { hl = { bg = "#123a1f" }, shortcut = "r", keymap = "<leader>ar" },
+        handled  = { hl = { bg = "#333333" }, shortcut = "h", keymap = "<leader>ah" },
+      },
+      keymaps = {
+        create          = "<leader>aa",
+        extend_forward  = "<leader>ak",
+        extend_backward = "<leader>aj",
+        shrink_forward  = "<leader>aK",
+        shrink_backward = "<leader>aJ",
+        edit_comment    = "<leader>ac",
+        delete          = "<leader>ad",
+        relocate        = "<leader>am", -- "m" for move; "ar" is already the `reviewed` type above
+      },
+    })
+<
 
 ==============================================================================
 4. Commands                                            *annotator-commands*
 
 `:AnnotatorExplorerToggle`   Toggle the annotation explorer side window for
-                              the current buffer.
+                              the current buffer. Once open, it re-targets
+                              itself to whatever buffer becomes current
+                              (`:e`, `:b`, `nvim_set_current_buf`, ...),
+                              not just cursor movement within the buffer
+                              it currently shows.
+
+                              Each annotation's `[title] path:start,end`
+                              header line and the blank separator after it
+                              are decorative only (virtual text over a
+                              blank line) — only the indented body text
+                              underneath is meant to be edited. Editing a
+                              header/separator line directly (typing on
+                              it, deleting it, splitting it) is detected
+                              and rejected: an error is shown and the
+                              explorer reverts to its last valid state,
+                              without touching the store.
 `:AnnotatorExport`           Regenerate the agent export file on demand.
 `:AnnotatorApplyFeedback`    Apply pending agent feedback transitions from
                               `store.feedback_path` (see |annotator-agent|).
@@ -126,20 +187,61 @@ prompt at all — see |annotator-keymaps|.
 ==============================================================================
 5. Keymaps                                              *annotator-keymaps*
 
-Buffer-local, configurable via `opts.keymaps`. Operate on the annotation
-under/around the cursor. Defaults:
+Buffer-local, entirely opt-in via `opts.keymaps` — none are bound unless
+you set them (see the quick-start example in |annotator-config|). All
+operate on the annotation under/around the cursor. Available keys:
 
-    <leader>aa   Create annotation at cursor (normal mode) or over the
-                 visual selection (visual mode). Prompts for a type via
-                 `type_menu_style` if not given explicitly.
-    <leader>af   Extend the *previous* annotation's end boundary forward
-                 to the cursor. Merges into any annotation it now overlaps
-                 (keeping the extended annotation's type, concatenating
-                 both comments).
-    <leader>ab   Extend the *next* annotation's start boundary backward to
-                 the cursor. Same merge behavior as above.
-    <leader>ac   Open a floating editor for the comment of the annotation
-                 under the cursor.
+    keymaps.create           Create annotation at cursor (normal mode) or
+                              over the visual selection (visual mode).
+                              Prompts for a type via `type_menu_style` if
+                              not given explicitly.
+    keymaps.extend_forward   Extend the *previous* annotation's end
+                              boundary forward to the cursor. Merges into
+                              any annotation it now overlaps (keeping the
+                              extended annotation's type, concatenating
+                              both comments).
+    keymaps.extend_backward  Extend the *next* annotation's start
+                              boundary backward to the cursor. Same merge
+                              behavior as above.
+    keymaps.shrink_forward   Shrink the annotation under the cursor by
+                              moving its *start* boundary forward to the
+                              cursor.
+    keymaps.shrink_backward  Shrink the annotation under the cursor by
+                              moving its *end* boundary backward to the
+                              cursor.
+    keymaps.edit_comment     Open a floating editor for the comment of the
+                              annotation under the cursor.
+    keymaps.delete           Delete the annotation under the cursor. Also
+                              works from anywhere in an annotation's block
+                              in the explorer window (`dd` there is
+                              similarly smart: on a header/separator line
+                              it deletes the whole annotation — including
+                              an orphan's, which has no live position for
+                              cursor-based deletion to find in the main
+                              buffer — anywhere else it's a plain `dd` on
+                              that comment line).
+    keymaps.relocate         Pick (with a live comment preview) which
+                              existing annotation — orphaned or not — to
+                              move to the cursor line/visual selection.
+                              See |annotator-anchors| for the full picture,
+                              including the Telescope integration.
+
+All of the above — create, extend, shrink, delete (from either the main
+buffer or the explorer), relocate, and comment edits made via
+`<leader>ac` — are undoable from the explorer window: with the
+explorer open (`:AnnotatorExplorerToggle`, see |annotator-commands|), `u`
+undoes the last such action and `<C-r>` redoes it, independently of any
+buffer's own undo history. A fresh action after an undo discards the redo
+history, same as Neovim's own undo tree. Undo tracking is incremental: it
+records only the specific line-number or text change each action made
+(plus, for create/delete, the full annotation so it can be resurrected),
+never a snapshot of the whole file's annotation list. If a recorded
+line-number change no longer fits the buffer by the time you undo/redo it
+(because the buffer's text changed independently of annotator in the
+meantime), that one change is silently skipped rather than erroring — a
+comment-text change carries no line numbers so it's unaffected by this.
+Live comment edits made directly in the explorer's inline body text are
+*not* tracked here (they write straight to the store).
 
 Additionally, any type with a `keymap` set in `opts.types` (see
 |annotator-config|) gets its own normal+visual mode mapping that creates
@@ -147,15 +249,16 @@ an annotation of that type directly, skipping the type-selection prompt:
 >lua
     require("annotator").setup({
       types = {
-        fixme = { hl = "AnnotatorFixme", shortcut = "f", keymap = "<leader>afx" },
+        fixme = { hl = { bg = "#552200" }, shortcut = "f", keymap = "<leader>afx" },
       },
     })
 <
-`<leader>afx` then behaves exactly like `<leader>aa` (cursor line in normal
-mode, selection in visual mode) but always creates a `fixme` annotation.
+`<leader>afx` then behaves exactly like `keymaps.create` (cursor line in
+normal mode, selection in visual mode) but always creates a `fixme`
+annotation.
 
 ==============================================================================
-6. Anchors and relocation                                *annotator-anchors*
+6. Anchors, relocation and live tracking                 *annotator-anchors*
 
 Each annotation's anchor stores verbatim context lines around its zone,
 grown outward until a configurable stop criterion is satisfied, capped by
@@ -179,8 +282,41 @@ On buffer load, annotations without a live in-session extmark are
 relocated via an exact-match fast path: if the anchor content is found
 verbatim exactly once in the buffer, the zone is recomputed from that
 match. If it's not found, or found more than once, the annotation is
-marked `orphan` and needs manual re-anchoring (fuzzy/structural relocation
-is out of scope for this version).
+marked `orphan` (highlighted per `opts.orphan.hl` — see |annotator-config|)
+and needs manual re-anchoring (fuzzy/structural relocation is out of scope
+for this version).
+
+An orphan has no live buffer position — its `zone` is frozen at whatever
+it last was, not a position Neovim keeps in sync — so cursor-based lookup
+(the `delete`/`edit_comment`/`shrink_*`/`extend_*` keymaps, and the
+explorer's main-buffer cursor sync) deliberately ignores orphans entirely,
+even if the cursor happens to land within that frozen range: the code
+there may no longer have anything to do with it. From the explorer (where
+it's still listed, marked `[ORPHAN]`), `dd` on its header line or
+`keymaps.delete` deletes it regardless (see |annotator-keymaps|).
+To re-anchor it, use `keymaps.relocate` (or `:lua
+require("annotator.actions").relocate(0)`): position the cursor (or a
+visual selection) on the new zone, and pick which existing annotation —
+orphaned or not, from the current file — to move there, from a list with a
+live comment preview (a floating picker by default, or Telescope if
+installed). This is also how you manually move any annotation that ended
+up anchored somewhere wrong, not just to fix orphans.
+
+Live tracking (`require("annotator.tracker")`): while a buffer is open,
+every annotation's zone is a Neovim extmark, which Neovim itself keeps
+positioned correctly as lines are inserted or removed anywhere in the
+buffer — no annotator code is needed for that part. What `tracker` adds is
+attaching to the buffer (`nvim_buf_attach`) so that, on every edit:
+  - the annotation's cached `zone` (what cursor lookup, the explorer,
+    persistence, and undo all actually read) is immediately resynced from
+    that live extmark position, so it never drifts out of date; and
+  - if the edit touched lines *inside* the annotation's own zone (not
+    just shifted it by editing elsewhere), its anchor is rebuilt from the
+    buffer's current content after `anchor.live_rebuild_debounce_ms` of
+    inactivity (default 250), so a burst of typing doesn't trigger a
+    rebuild per keystroke.
+This is wired up automatically per buffer (on `BufEnter`, alongside
+keymap setup) once `annotator.setup()` has run.
 
 ==============================================================================
 7. Agent export and feedback                                *annotator-agent*
@@ -205,15 +341,22 @@ are skipped with a warning, not an error.
 ==============================================================================
 8. Lua API                                                    *annotator-api*
 
-The default keymaps (see |annotator-keymaps|) are thin wrappers around
-`require("annotator.keymaps")`. For a mapping dedicated to a single custom
-type, prefer setting `keymap` on that type in `opts.types` (see
-|annotator-keymaps|) — it wires up both normal and visual mode correctly
-for you. Call these functions directly only for cases that don't fit that
-declarative form (conditional logic, a mapping that isn't buffer-local,
-etc).
+annotator.nvim splits the annotation *actions* (what happens) from the
+*keymaps* (which keys trigger them):
 
-`keymaps.create({bufnr}, {opts}, {zone})`                *annotator.keymaps.create*
+- `require("annotator.actions")` holds the actual behavior: creating,
+  extending, editing. It knows nothing about which key was pressed.
+- `require("annotator.keymaps")` only binds keys (from `opts.keymaps` and
+  each type's `keymap`) to calls into `annotator.actions`.
+
+For a mapping dedicated to a single custom type, prefer setting `keymap`
+on that type in `opts.types` (see |annotator-keymaps|) — it wires up both
+normal and visual mode correctly for you via `annotator.keymaps`. Call
+`annotator.actions` directly only for cases that don't fit that
+declarative form (conditional logic, a mapping that isn't buffer-local,
+driving annotator from another plugin, etc).
+
+`actions.create({bufnr}, {opts}, {zone})`                  *annotator.actions.create*
     Create an annotation.
     - {bufnr}: buffer number.
     - {opts}: `{ type = "..." }` or `nil`. When `opts.type` is omitted, the
@@ -221,7 +364,7 @@ etc).
     - {zone}: `{ start_line, end_line }` (1-indexed, inclusive) or `nil` to
       use the cursor line.
 
-`keymaps.create_visual({type_name})`             *annotator.keymaps.create_visual*
+`actions.create_visual({type_name})`                *annotator.actions.create_visual*
     Create an annotation over the current `'<`/`'>` visual marks.
     - {type_name}: fixed type to use, or `nil` to prompt as usual.
 
@@ -229,21 +372,56 @@ etc).
     are set) — bind it via `<Esc><Cmd>`, as the per-type `keymap` option
     does internally: >lua
         vim.keymap.set("x", "<leader>afx",
-          "<Esc><Cmd>lua require('annotator.keymaps').create_visual('fixme')<CR>")
+          "<Esc><Cmd>lua require('annotator.actions').create_visual('fixme')<CR>")
 <
 
-`keymaps.extend_forward({bufnr})`              *annotator.keymaps.extend_forward*
-`keymaps.extend_backward({bufnr})`            *annotator.keymaps.extend_backward*
+`actions.extend_forward({bufnr})`                 *annotator.actions.extend_forward*
+`actions.extend_backward({bufnr})`               *annotator.actions.extend_backward*
     Extend the previous/next annotation's boundary to the cursor line,
     merging into any annotation it now overlaps. See |annotator-keymaps|.
 
-`keymaps.edit_comment({bufnr})`                  *annotator.keymaps.edit_comment*
+`actions.shrink_forward({bufnr})`                 *annotator.actions.shrink_forward*
+`actions.shrink_backward({bufnr})`               *annotator.actions.shrink_backward*
+    Shrink the annotation under the cursor by moving its start/end
+    boundary to the cursor line. No-op if the cursor is already at or
+    past that boundary. See |annotator-keymaps|.
+
+`actions.edit_comment({bufnr})`                     *annotator.actions.edit_comment*
     Open the floating comment editor for the annotation under the cursor.
 
-`keymaps.find_at_cursor({bufnr}, {cursor_line})` *annotator.keymaps.find_at_cursor*
+`actions.delete({bufnr})`                                 *annotator.actions.delete*
+    Delete the annotation under the cursor: removes it from the store and
+    detaches its extmark. Returns `false` (no-op) if there's none there.
+
+`actions.delete_by_id({id}, {bufnr})`                  *annotator.actions.delete_by_id*
+    Delete the annotation with `id` outright — no cursor lookup, so it
+    works for orphans too (they have no live position for `delete` to find
+    it at). `bufnr` is only used to re-attach an extmark if this delete is
+    later undone.
+
+`actions.relocate({bufnr}, {zone})`                       *annotator.actions.relocate*
+    Prompt (via `annotator.picker`) for which of `bufnr`'s file's existing
+    annotations to move to `zone` (`nil` = cursor line). See
+    |annotator-anchors| for the full picture.
+
+`actions.relocate_visual()`                        *annotator.actions.relocate_visual*
+    Visual-mode counterpart of `relocate`, analogous to `create_visual`.
+
+`actions.relocate_to({id}, {bufnr}, {zone})`           *annotator.actions.relocate_to*
+    The mechanics `relocate`'s picker calls once you've chosen: moves
+    annotation `id` to `zone` in `bufnr`, rebuilds its anchor there,
+    (re)attaches its extmark, and clears any `orphan` state. Call this
+    directly to relocate programmatically without the picker.
+
+`actions.find_at_cursor({bufnr}, {cursor_line})` *annotator.actions.find_at_cursor*
     Return the `Annotation` whose zone contains `cursor_line` in `bufnr`,
     or `nil`. Useful to build custom commands/statusline info keyed off the
     annotation under the cursor.
+
+`keymaps.setup({bufnr}, {cfg})`                           *annotator.keymaps.setup*
+    Install the buffer-local bindings described above for `bufnr`. Called
+    automatically on `BufEnter` once `annotator.setup()` has run; you would
+    only call it yourself to (re-)bind a buffer outside that lifecycle.
 
 Other modules worth knowing about when scripting around annotator:
 
@@ -264,6 +442,38 @@ Other modules worth knowing about when scripting around annotator:
 
 `require("annotator.explorer")`                                *annotator.explorer*
     `open({bufnr})`, `close()`, `toggle({bufnr})`, `is_open()`.
+
+`require("annotator.undo")`                                        *annotator.undo*
+    `undo()`, `redo()` — what the explorer's `u`/`<C-r>` call. Records are
+    incremental primitives, not whole-list snapshots: `push_create(bufnr,
+    relpath, annotation)`, `push_delete(bufnr, relpath, annotation)`,
+    `push_zone_change(bufnr, relpath, id, before, after)`, and
+    `push_comment_change(bufnr, relpath, id, before, after)`, each called
+    from inside an `undo.record(fn)` closure — every `push_*` call made
+    while `fn` runs joins the same undo step, so a compound action (e.g.
+    an extend that merges into and deletes another annotation) undoes as
+    one `u`. `zone` ops store a *delta*, applied against the annotation's
+    current live extmark position rather than a stale absolute snapshot,
+    so they correctly ride along with any buffer edits made between the
+    action and the undo/redo (see |annotator-anchors|). `create`/`delete`
+    have no live position to ride along with an annotation that doesn't
+    currently exist, so they fall back to the position captured at record
+    time. Any op — `zone`, `create`, or `delete` — is silently skipped
+    (not applied, no error) if the resulting line numbers wouldn't fit
+    the buffer.
+
+`require("annotator.tracker")`                                *annotator.tracker*
+    `attach(bufnr)` — starts live-tracking `bufnr` (idempotent). Called
+    automatically on `BufEnter`; you'd only call it yourself for a buffer
+    outside that lifecycle. See |annotator-anchors|.
+
+`require("annotator.picker")`                                  *annotator.picker*
+    `pick_annotation(annotations, on_choice)` — what `actions.relocate`
+    calls: shows `annotations` with a live comment preview while
+    navigating, then calls `on_choice(annotation)`. Uses Telescope
+    (`nvim-telescope/telescope.nvim`) automatically if installed, a
+    built-in floating list+preview otherwise — no configuration needed
+    either way. Warns and does nothing if `annotations` is empty.
 
 ==============================================================================
 9. Health                                                  *annotator-health*

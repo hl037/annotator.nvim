@@ -1,28 +1,28 @@
+local util = require("annotator.util")
+
 local M = {}
 
 ---@class AnnotationTypeDef
----@field hl string
----@field shortcut string
+---@field name string
+---@field hl string|nil resolved highlight group name, or nil for no highlight
+---@field shortcut string|nil
+---@field keymap string|nil
+---@field comment_at_creation boolean|nil
 
 ---@type table<string, AnnotationTypeDef>
 M.registry = {}
 
-local fallback_hl_links = {
-  todo = "Todo",
-  question = "DiagnosticWarn",
-  reviewed = "DiagnosticOk",
-  handled = "Comment",
-}
-
----@param types_cfg table<string, AnnotationTypeDef>
+---@param types_cfg table<string, table>
 function M.setup(types_cfg)
   M.registry = {}
   for name, def in pairs(types_cfg) do
-    M.registry[name] = { name = name, hl = def.hl, shortcut = def.shortcut }
-    local ok = pcall(vim.api.nvim_get_hl, 0, { name = def.hl })
-    if not ok or vim.tbl_isempty(vim.api.nvim_get_hl(0, { name = def.hl })) then
-      vim.api.nvim_set_hl(0, def.hl, { link = fallback_hl_links[name] or "Comment", default = true })
-    end
+    M.registry[name] = {
+      name = name,
+      hl = util.resolve_hl(name, def.hl),
+      shortcut = def.shortcut,
+      keymap = def.keymap,
+      comment_at_creation = def.comment_at_creation,
+    }
   end
 end
 

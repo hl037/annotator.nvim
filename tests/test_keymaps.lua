@@ -2,15 +2,15 @@ local T = MiniTest.new_set()
 
 local keymaps = require("annotator.keymaps")
 local store = require("annotator.store")
-local types = require("annotator.types")
+local model = require("annotator.model")
 local annotator = require("annotator")
 
 local function make_buf(lines, name)
   local bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  if name then
-    vim.api.nvim_buf_set_name(bufnr, name)
-  end
+  vim.api.nvim_buf_set_name(bufnr, name)
+  vim.bo[bufnr].filetype = "lua"
+  vim.api.nvim_set_current_buf(bufnr)
   return bufnr
 end
 
@@ -19,116 +19,134 @@ local sample = {
   "  local a = 1",
   "  local b = 2",
   "  local c = 3",
-  "  return a + b + c",
+  "  local d = 4",
+  "  return a + b + c + d",
   "end",
 }
+
+local function feed(keys)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+end
 
 T["setup"] = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      annotator.setup({ anchor = { criterion_opts = { min_unique_bytes = 8 } } })
+      annotator.setup({
+        anchor = { criterion_opts = { min_unique_bytes = 8 } },
+        types = {
+          todo = { hl = "AnnotatorKeymapsTodo", shortcut = "t" },
+          question = { hl = "AnnotatorKeymapsQuestion", shortcut = "q" },
+          fixme = { hl = "AnnotatorKeymapsFixme", shortcut = "f", keymap = "<localleader>tf" },
+        },
+        keymaps = {
+          create = "<localleader>ta",
+          extend_forward = "<localleader>tk",
+          extend_backward = "<localleader>tj",
+          shrink_forward = "<localleader>tK",
+          shrink_backward = "<localleader>tJ",
+          edit_comment = "<localleader>tc",
+          delete = "<localleader>td",
+        },
+        explorer = { auto_open = false }, -- these tests don't exercise the explorer
+      })
       store.global = store.Store.new()
+      require("annotator.undo").clear()
     end,
   },
 })
 
-T["setup"]["create() with explicit type stores annotation with anchor + extmark"] = function()
-  local bufnr = make_buf(sample, "/tmp/annotator_test_a.lua")
-  vim.bo[bufnr].filetype = "lua"
-  keymaps.create(bufnr, { type = "todo" }, { start_line = 3, end_line = 3 })
+T["setup"]["binds the generic create keymap in normal mode (prompts for type)"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_a.lua")
+  keymaps.setup(bufnr, annotator.config)
 
-  local relpath = require("annotator.model").relpath(bufnr)
-  local list = store.global:for_file(relpath)
-  MiniTest.expect.equality(#list, 1)
-  MiniTest.expect.equality(list[1].type, "todo")
-  MiniTest.expect.equality(list[1].zone, { start_line = 3, end_line = 3 })
-  MiniTest.expect.equality(type(list[1].anchor), "table")
-  MiniTest.expect.equality(list[1].anchor.content ~= nil, true)
-end
-
-T["setup"]["create() defaults to cursor line in normal mode"] = function()
-  local bufnr = make_buf(sample, "/tmp/annotator_test_b.lua")
-  vim.bo[bufnr].filetype = "lua"
-  vim.api.nvim_set_current_buf(bufnr)
-  vim.api.nvim_win_set_cursor(0, { 4, 0 })
-  keymaps.create(bufnr, { type = "question" })
-
-  local relpath = require("annotator.model").relpath(bufnr)
-  local list = store.global:for_file(relpath)
-  MiniTest.expect.equality(list[1].zone, { start_line = 4, end_line = 4 })
-end
-
-T["setup"]["create_visual() with no type prompts via the configured menu style"] = function()
-  local bufnr = make_buf(sample, "/tmp/annotator_test_c.lua")
-  vim.bo[bufnr].filetype = "lua"
-  vim.api.nvim_set_current_buf(bufnr)
-  vim.fn.setpos("'<", { bufnr, 2, 1, 0 })
-  vim.fn.setpos("'>", { bufnr, 4, 1, 0 })
   local orig_style = annotator.config.type_menu_style
   annotator.config.type_menu_style = "getchar"
   vim.fn.getcharstr = function() return "t" end
-  keymaps.create_visual()
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  feed(annotator.config.keymaps.create)
   annotator.config.type_menu_style = orig_style
 
-  local relpath = require("annotator.model").relpath(bufnr)
-  local list = store.global:for_file(relpath)
-  MiniTest.expect.equality(list[1].zone, { start_line = 2, end_line = 4 })
+  local list = store.global:for_file(model.relpath(bufnr))
+  MiniTest.expect.equality(#list, 1)
   MiniTest.expect.equality(list[1].type, "todo")
+  MiniTest.expect.equality(list[1].zone, { start_line = 3, end_line = 3 })
 end
 
-T["setup"]["create_visual() with an explicit type skips the prompt entirely"] = function()
-  local bufnr = make_buf(sample, "/tmp/annotator_test_c2.lua")
-  vim.bo[bufnr].filetype = "lua"
-  vim.api.nvim_set_current_buf(bufnr)
-  vim.fn.setpos("'<", { bufnr, 2, 1, 0 })
-  vim.fn.setpos("'>", { bufnr, 4, 1, 0 })
-  keymaps.create_visual("question")
+T["setup"]["binds the per-type create keymap in normal mode, skipping the prompt"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_b.lua")
+  keymaps.setup(bufnr, annotator.config)
 
-  local relpath = require("annotator.model").relpath(bufnr)
-  local list = store.global:for_file(relpath)
-  MiniTest.expect.equality(list[1].zone, { start_line = 2, end_line = 4 })
-  MiniTest.expect.equality(list[1].type, "question")
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  feed("<localleader>tf")
+
+  local list = store.global:for_file(model.relpath(bufnr))
+  MiniTest.expect.equality(#list, 1)
+  MiniTest.expect.equality(list[1].type, "fixme")
+  MiniTest.expect.equality(list[1].zone, { start_line = 3, end_line = 3 })
 end
 
-T["setup"]["setup() binds a direct normal-mode keymap for types with a `keymap` field"] = function()
-  local bufnr = make_buf(sample, "/tmp/annotator_test_d.lua")
-  vim.bo[bufnr].filetype = "lua"
-  vim.api.nvim_set_current_buf(bufnr)
-  annotator.setup({
-    anchor = { criterion_opts = { min_unique_bytes = 8 } },
-    types = { fixme = { hl = "AnnotatorFixmeTest", shortcut = "f", keymap = "<localleader>tf" } },
-  })
+T["setup"]["binds the per-type create keymap in visual mode, skipping the prompt"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_c.lua")
   keymaps.setup(bufnr, annotator.config)
 
   vim.api.nvim_win_set_cursor(0, { 2, 0 })
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<localleader>tf", true, false, true), "mx", false)
+  feed("V2j<localleader>tf")
 
-  local relpath = require("annotator.model").relpath(bufnr)
-  local list = store.global:for_file(relpath)
-  MiniTest.expect.equality(#list, 1)
-  MiniTest.expect.equality(list[1].type, "fixme")
-  MiniTest.expect.equality(list[1].zone, { start_line = 2, end_line = 2 })
-end
-
-T["setup"]["setup() binds a direct visual-mode keymap for types with a `keymap` field"] = function()
-  local bufnr = make_buf(sample, "/tmp/annotator_test_e.lua")
-  vim.bo[bufnr].filetype = "lua"
-  vim.api.nvim_set_current_buf(bufnr)
-  annotator.setup({
-    anchor = { criterion_opts = { min_unique_bytes = 8 } },
-    types = { fixme = { hl = "AnnotatorFixmeTest2", shortcut = "f", keymap = "<localleader>tf" } },
-  })
-  keymaps.setup(bufnr, annotator.config)
-
-  vim.api.nvim_win_set_cursor(0, { 2, 0 })
-  local keys = vim.api.nvim_replace_termcodes("V2j<localleader>tf", true, false, true)
-  vim.api.nvim_feedkeys(keys, "mx", false)
-
-  local relpath = require("annotator.model").relpath(bufnr)
-  local list = store.global:for_file(relpath)
+  local list = store.global:for_file(model.relpath(bufnr))
   MiniTest.expect.equality(#list, 1)
   MiniTest.expect.equality(list[1].type, "fixme")
   MiniTest.expect.equality(list[1].zone, { start_line = 2, end_line = 4 })
+end
+
+T["setup"]["types without a keymap field get no dedicated binding"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_d.lua")
+  keymaps.setup(bufnr, annotator.config)
+  local found = false
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(bufnr, "n")) do
+    if m.desc == "Annotator: create question" then found = true end
+  end
+  MiniTest.expect.equality(found, false)
+end
+
+T["setup"]["binds extend_forward from cfg.keymaps"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_e.lua")
+  keymaps.setup(bufnr, annotator.config)
+
+  local relpath = model.relpath(bufnr)
+  require("annotator.actions").create(bufnr, { type = "todo" }, { start_line = 2, end_line = 2 })
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  feed(annotator.config.keymaps.extend_forward)
+
+  MiniTest.expect.equality(store.global:for_file(relpath)[1].zone, { start_line = 2, end_line = 4 })
+end
+
+T["setup"]["binds delete from cfg.keymaps"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_f.lua")
+  keymaps.setup(bufnr, annotator.config)
+
+  local relpath = model.relpath(bufnr)
+  local a = require("annotator.actions").create(bufnr, { type = "todo" }, { start_line = 3, end_line = 3 })
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  feed(annotator.config.keymaps.delete)
+
+  MiniTest.expect.equality(store.global:get(a.id), nil)
+  MiniTest.expect.equality(#store.global:for_file(relpath), 0)
+end
+
+T["setup"]["binds shrink_forward/shrink_backward from cfg.keymaps"] = function()
+  local bufnr = make_buf(sample, "/tmp/annotator_keymaps_g.lua")
+  keymaps.setup(bufnr, annotator.config)
+
+  local relpath = model.relpath(bufnr)
+  require("annotator.actions").create(bufnr, { type = "todo" }, { start_line = 2, end_line = 6 })
+
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  feed(annotator.config.keymaps.shrink_forward)
+  MiniTest.expect.equality(store.global:for_file(relpath)[1].zone, { start_line = 3, end_line = 6 })
+
+  vim.api.nvim_win_set_cursor(0, { 5, 0 })
+  feed(annotator.config.keymaps.shrink_backward)
+  MiniTest.expect.equality(store.global:for_file(relpath)[1].zone, { start_line = 3, end_line = 5 })
 end
 
 return T
