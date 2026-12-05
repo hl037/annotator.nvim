@@ -1,1 +1,1 @@
-{"files":{"/tmp/annotator_undo_h.lua":{"annotations":[{"type":"todo","zone":{"end_line":2,"start_line":2},"id":"a_6a7336b72fea0928d","file":"/tmp/annotator_undo_h.lua","state":"active","updated_at":1785935543,"comment":"","created_at":1785935543}]}},"version":1}
+{"version":1,"files":{"/tmp/annotator_undo_h.lua":{"annotations":[{"updated_at":1786230469,"state":"active","id":"a_6a77b6c5cb7f91291","zone":{"end_line":2,"start_line":2},"type":"todo","comment":"","file":"/tmp/annotator_undo_h.lua","created_at":1786230469}]}}}

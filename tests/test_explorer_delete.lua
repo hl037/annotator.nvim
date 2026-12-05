@@ -21,6 +21,7 @@ T["setup"] = MiniTest.new_set({
   hooks = {
     pre_case = function()
       annotator.setup({ explorer = { auto_open = false }, keymaps = { delete = "<localleader>td" } })
+      annotator.activate() -- the lazy plugin: switch it on, these tests exercise its live behavior
       store.global = store.Store.new()
       require("annotator.undo").clear()
     end,

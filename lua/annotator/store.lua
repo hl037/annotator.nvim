@@ -82,6 +82,18 @@ function Store:update_comment(id, comment)
   annotation.updated_at = os.time()
 end
 
+---Set an annotation's `type` and/or `comment` (the two things an agent's
+---feedback can change). A nil field is left untouched.
+---@param id string
+---@param fields { type: string|nil, comment: string|nil }
+function Store:update_feedback(id, fields)
+  local annotation = self.by_id[id]
+  if not annotation then return end
+  if fields.type ~= nil then annotation.type = fields.type end
+  if fields.comment ~= nil then annotation.comment = fields.comment end
+  annotation.updated_at = os.time()
+end
+
 ---@param id string
 ---@param state string
 function Store:set_state(id, state)
@@ -107,6 +119,14 @@ function Store:load_from_json(decoded)
   if not decoded or not decoded.files then return end
   for relpath, filedata in pairs(decoded.files) do
     for _, a in ipairs(filedata.annotations or {}) do
+      -- stores written before the dialogue format kept the agent's answer
+      -- in a separate `reply`: fold it into the dialogue as a `>>>` block
+      if a.reply ~= nil then
+        if a.reply ~= "" then
+          a.comment = (a.comment or "") .. ((a.comment or "") ~= "" and "\n" or "") .. ">>> " .. a.reply
+        end
+        a.reply = nil
+      end
       self.by_id[a.id] = a
       local list = self.by_file[relpath]
       if not list then

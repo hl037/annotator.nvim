@@ -143,13 +143,19 @@ Two separate files per project (paths configurable):
 
 ### Agent feedback channel
 
-Need a way for an external AI agent to report back which annotations it
-handled, without the agent editing the store file directly (format/anchors
-are internal). Proposed: a separate small input file/format (e.g. a list of
-annotation IDs + a target type, such as `handled` or `dismissed`) that the
-plugin watches/reads and applies as type transitions to the store —
-IDs must be stable identifiers exposed in the agent export file precisely
-so the agent can reference them back.
+The agent never edits the store file (format/anchors are internal). An
+annotation's text is a dialogue written as plain text: the user's comment,
+then blocks introduced by a marker line, `>>>` (AI) or `<<<` (user). The
+agent answers inside the export file, at the end of the entry it refers to
+(ids are stable and exposed in the export precisely for that): a `>>> ...`
+block, and optionally a `[TYPE]: ...` line transitioning the annotation's
+type to one of the configured ones (listed in the export's header). The
+export is written only on an explicit export, so it is a stable snapshot
+the agent can edit, and it only contains what waits for the agent:
+annotations with content whose dialogue doesn't end with an AI message. The
+plugin never reads it on its own: on an explicit apply command it appends
+the block to the annotation's text and applies the whole batch as one undo
+step with an explorer re-render.
 
 ## Explicitly out of scope for this first implementation
 

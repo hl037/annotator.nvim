@@ -27,13 +27,13 @@ function M.load(cfg)
   store.global:load_from_json(decoded)
 end
 
----Write the store to disk immediately and regenerate the agent export file.
+---Write the store to disk immediately. The agent export file is NOT
+---touched: it is only written by an explicit export.
 ---@param cfg table config.store
 function M.save_now(cfg)
   ensure_parent_dir(cfg.path)
   local encoded = vim.json.encode(store.global:to_json())
   vim.fn.writefile(vim.split(encoded, "\n", { plain = true }), cfg.path)
-  require("annotator.persist.export").regenerate(cfg)
 end
 
 ---Debounced save: coalesces rapid mutations into a single disk write.

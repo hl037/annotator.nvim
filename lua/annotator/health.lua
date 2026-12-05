@@ -29,6 +29,12 @@ function M.check()
     return
   end
 
+  if annotator.active then
+    health.ok("active (store loaded, live tracking on)")
+  else
+    health.info("not active yet: starts at the first annotation action (see :help annotator-setup)")
+  end
+
   local store_dir = vim.fn.fnamemodify(annotator.config.store.path, ":h")
   if vim.fn.isdirectory(store_dir) == 1 or vim.fn.filewritable(store_dir) == 2 then
     health.ok("store directory is writable: " .. store_dir)

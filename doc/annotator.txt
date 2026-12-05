@@ -34,6 +34,23 @@ annotator.nvim is dependency-manager agnostic. It exposes a single
 <
 entry point. Call it once, however your plugin manager loads plugins.
 
+The plugin is lazy. `setup()` only reads the config, registers the types
+and binds the keymaps; nothing is read from disk and no autocmd tracks your
+buffers. The rest is switched on by `require("annotator").activate()`, which
+runs automatically at the first annotation action:
+- an annotation is actually created (a type is chosen in the menu, or a
+  type's own keymap is used) — opening the menu and cancelling it does not
+  count;
+- `<CR>` in the type menu (toggles the explorer);
+- any other action (extend, shrink, edit comment, delete, relocate), the
+  explorer being opened, or one of the user commands.
+Activation loads the store, installs the autocmds (relocation on buffer
+(re)load, save on write/exit), then
+relocates the annotations of the buffers already open and starts tracking
+them. Consequently, annotations saved by a previous session are neither
+highlighted nor listed until that first action; and nothing is written to
+the store before it (a save can't clobber the file with an empty store).
+
 vim-plug: >vim
     Plug 'hl037/annotator.nvim'
 <
@@ -96,7 +113,6 @@ anything. Everything is opt-in. Full defaults (see
         export_format = "markdown", -- "markdown" | "json"
         -- nil/absent = export all types; otherwise a list of type names
         export_types = nil,
-        feedback_path = vim.fn.getcwd() .. "/.annotator/feedback.json",
         debounce_ms = 300,
       },
       explorer = {
@@ -112,6 +128,14 @@ anything. Everything is opt-in. Full defaults (see
       -- |annotator-anchors|); same shape as a type's `hl` above
       orphan = {
         hl = { link = "DiagnosticError" },
+      },
+      -- relocation strategies tried in order on buffer load, see
+      -- |annotator-anchors| — this is a Lua *list*, merged index-by-index
+      relocate = {
+        strategies = { "exact", "line_similarity" },
+        strategy_opts = {
+          line_similarity = { min_similarity = 0.75, min_margin = 0.1 },
+        },
       },
     })
 <
@@ -180,9 +204,11 @@ versions of this plugin shipped as built-in defaults: >lua
                               and rejected: an error is shown and the
                               explorer reverts to its last valid state,
                               without touching the store.
-`:AnnotatorExport`           Regenerate the agent export file on demand.
-`:AnnotatorApplyFeedback`    Apply pending agent feedback transitions from
-                              `store.feedback_path` (see |annotator-agent|).
+`:AnnotatorExport`           Write the agent export file (overwrites it, and
+                              any answer not yet applied: see |annotator-agent|).
+                              `:w` in the explorer window does the same.
+`:AnnotatorApplyFeedback`    Read the agent's replies from the export file
+                              and apply them (see |annotator-agent|).
 
 ==============================================================================
 5. Keymaps                                              *annotator-keymaps*
@@ -243,6 +269,32 @@ comment-text change carries no line numbers so it's unaffected by this.
 Live comment edits made directly in the explorer's inline body text are
 *not* tracked here (they write straight to the store).
 
+The body is the annotation's whole dialogue with the agent (see
+|annotator-agent|), edited as plain text: your comment, then blocks
+introduced by a marker at the very start of a line, `>>>` for an AI message
+and `<<<` for your answer; a block runs to the next marker. On the last
+line of an AI message, `o` opens your answer: it adds a `<<< ` line and
+starts Insert mode after it (anywhere else `o` is the usual one).
+
+Indentation is only a display layer: text lines are shown indented by four
+spaces and markers sit at column 0; the indent is removed when the buffer is
+read back, so it never reaches `store.json` or the export. Text typed or
+pasted without it is re-indented once the edit is done (when leaving Insert
+mode, after a normal-mode change), and the cursor stays on its text. Markers
+get the same care: one typed with up to four spaces before it moves to
+column 0, and a space is added after it when missing (`<<<hello` becomes
+`<<< hello`; not for `<<<<<<< HEAD`, nor for a line indented more than four
+spaces, which is text that merely looks like a marker).
+
+`syntax/annotator-explorer.vim` highlights the blocks
+(`AnnotatorExplorerAi`, linked to `String`; `AnnotatorExplorerUser`, linked
+to `Identifier`), shows the `>>>` marker as `↳` (concealed;
+`AnnotatorExplorerAiTag`, linked to `Special`, also colours the `↳` itself:
+the window maps `Conceal` to it) and leaves `<<<` visible
+(`AnnotatorExplorerUserTag`); the explorer window sets 'conceallevel' to 2
+and 'concealcursor' to `nc` (markers show raw in Insert mode). Override the
+groups as usual (`:highlight AnnotatorExplorerAi ...`).
+
 Additionally, any type with a `keymap` set in `opts.types` (see
 |annotator-config|) gets its own normal+visual mode mapping that creates
 an annotation of that type directly, skipping the type-selection prompt:
@@ -278,13 +330,53 @@ accumulated context. Custom criteria can be registered: >lua
 <
 then referenced via `anchor.criterion = "my_criterion"`.
 
-On buffer load, annotations without a live in-session extmark are
-relocated via an exact-match fast path: if the anchor content is found
-verbatim exactly once in the buffer, the zone is recomputed from that
-match. If it's not found, or found more than once, the annotation is
-marked `orphan` (highlighted per `opts.orphan.hl` — see |annotator-config|)
-and needs manual re-anchoring (fuzzy/structural relocation is out of scope
-for this version).
+On buffer load — including a *reload*, whether manual (`:e[!]`) or
+external (the file changed on disk outside Neovim and `autoread`/
+`:checktime` picked it up) — every annotation for that file is checked
+against its live extmark, if any: if the extmark is missing, or present
+but no longer spanning exactly the lines its anchor recorded (an extmark
+can survive a reload via Neovim's own line-diff remap, but that remap can
+still land on the wrong lines after a larger external rewrite), it's run
+through `opts.relocate.strategies` in order (default `{"exact",
+"line_similarity"}`) — the first strategy that proposes a zone wins, the
+anchor is rebuilt from the buffer's current content at that zone, and the
+extmark is reattached. If every strategy declines, the annotation is
+marked `orphan` (highlighted per `opts.orphan.hl` — see
+|annotator-config|) and needs manual re-anchoring. An annotation whose
+extmark already matches its anchor is left untouched — no needless
+relocation on every reload.
+
+Built-in strategies:
+    "exact"             Anchor content found verbatim, exactly once, in
+                         the buffer. Zero or multiple matches -> declines.
+    "line_similarity"   Per-line Levenshtein similarity over a sliding
+                         window the size of the anchor, tolerating small
+                         in-line edits (e.g. an added function argument)
+                         that would otherwise break an exact match.
+                         Options (under `opts.relocate.strategy_opts.
+                         line_similarity`): `min_similarity` (0..1,
+                         default 0.75) — minimum average per-line
+                         similarity for the best window; `min_margin`
+                         (0..1, default 0.1) — minimum score gap over the
+                         second-best window, so an ambiguous file (several
+                         near-identical candidates) declines rather than
+                         guesses.
+
+Strategies are pluggable, so you can swap in your own — e.g. a call out to
+an external matching service that takes the file and a context list and
+returns a zone: >lua
+    require("annotator.relocate_strategies").register("my_matcher", function(anchor, buf_lines, opts)
+      -- anchor.content: string[] grown context lines
+      -- anchor.zone_offset: {start, ["end"]} 0-based zone within content
+      -- buf_lines: string[] current buffer lines
+      -- return {start_line, end_line} (1-indexed) or nil to decline
+      return nil
+    end)
+<
+then add `"my_matcher"` to `opts.relocate.strategies`. Note this is a Lua
+*list*, and config merging is index-by-index, not a wholesale replace — to
+change the strategy chain, set the whole list rather than expecting a
+shorter one to drop entries from the default.
 
 An orphan has no live buffer position — its `zone` is frozen at whatever
 it last was, not a position Neovim keeps in sync — so cursor-based lookup
@@ -321,22 +413,58 @@ keymap setup) once `annotator.setup()` has run.
 ==============================================================================
 7. Agent export and feedback                                *annotator-agent*
 
-The export file (`store.export_path`) is a derived, regenerable rendering
-of the store meant to be handed to an AI coding agent as context. Each
-entry is headed with its stable annotation id so the agent can reference
-it back. Regenerate on demand with `:AnnotatorExport`, or call
-`require("annotator.persist.export").regenerate(cfg, { types = {...} })`
-directly to export only a subset of types for a specific agent invocation.
+An annotation's text is a dialogue between you and an AI agent, written as
+plain text: your comment, then blocks introduced by a marker at the very
+start of a line, `>>>` for an AI message and `<<<` for your answer (a marker
+alone, or followed by a space and the message, which may continue on the
+following lines until the next marker). A comment line that itself starts
+with a marker is read as one (e.g. a REPL transcript).
 
-An external agent reports back which annotations it handled by writing a
-JSON file at `store.feedback_path`: >json
-    [ { "id": "a_1a2b3c4d", "type": "handled" },
-      { "id": "a_5e6f7890", "type": "dismissed" } ]
+The export file (`store.export_path`) is a snapshot of the store meant to be
+handed to an AI coding agent, and the channel the agent answers on. It is
+written ONLY by `:AnnotatorExport` (or `require("annotator.persist.export").
+regenerate(cfg, { types = {...} })` to export a subset of types) — never on
+save — and it overwrites the previous file, including answers that were not
+applied yet. Only the annotations the agent has something to do with are
+exported: those with some content, except the ones whose dialogue ends with
+an AI message (a `>>>` block not followed by a `<<<` block), which are
+waiting for you. Each entry is headed with its stable annotation id, and
+carries the whole dialogue: >markdown
+    ## [a_1a2b3c4d] to_change (lua/foo.lua:10-14)
+
+    the user's comment (may span several lines)
+    >>> an earlier AI message
+    <<< your answer to it
 <
-Run `:AnnotatorApplyFeedback` to apply it (also checked automatically, at
-negligible cost, on `FocusGained`/`BufEnter`). Applying consumes (deletes)
-the feedback file so a later agent run won't double-apply it. Unknown ids
-are skipped with a warning, not an error.
+A ready-made agent skill describing this protocol ships in
+`skills/annotator/SKILL.md` (copy it to `~/.claude/skills/annotator/`).
+The agent answers by appending, at the end of that entry: >markdown
+    >>> free text, possibly
+    on several lines
+    [TYPE]: handled
+<
+- The `>>>` block is appended to the annotation's text. The agent may only
+  add `>>>` blocks, and must not edit what is above them.
+- `[TYPE]:` (optional) changes the annotation's type. Only a configured type
+  (`opts.types`) is allowed: the export starts with a header listing them,
+  and any other type is rejected with a warning (the message is still
+  kept). Without `[TYPE]:` the type is kept. The agent is told to change a
+  type only when relevant.
+- A section is imported only if it still starts with the annotation's
+  current text. If the text was edited after the export, or the agent
+  added something that doesn't start with `>>>` (or contains a `<<<`
+  block), that entry is refused with a warning and nothing of it is kept:
+  export again.
+
+Answers are applied ONLY by running `:AnnotatorApplyFeedback`: nothing reads
+the export file on its own (not at startup or activation, not when the
+file changes). Applying is idempotent (the file is
+left in place; entries already included in the store change nothing), is a
+single undo step for the whole batch, re-renders the explorer and refreshes
+the zone highlights. Unknown ids are skipped with a warning. Feedback needs
+`store.export_format = "markdown"`. Stores written by an earlier version
+(a separate `reply` per annotation) are converted on load: the reply becomes
+a trailing `>>>` block.
 
 ==============================================================================
 8. Lua API                                                    *annotator-api*
@@ -433,11 +561,17 @@ Other modules worth knowing about when scripting around annotator:
     Register a custom anchor stop criterion. See |annotator-anchors|.
 
 `require("annotator.persist.export").regenerate(cfg, opts)` ~
-    Regenerate the agent export file, optionally filtered by
+    Write the agent export file, optionally filtered by
     `opts.types`. See |annotator-agent|.
 
+`require("annotator").activate()` ~
+    Switch the plugin on (idempotent): see |annotator-setup|. Needed only
+    when you call lower-level modules yourself (`persist`, `store`,
+    `explorer`, ...) before any annotation action; the actions, the
+    explorer and the user commands call it for you.
+
 `require("annotator.persist.feedback").apply(cfg)` ~
-    Apply pending agent feedback programmatically (what
+    Apply the agent's replies from the export file programmatically (what
     `:AnnotatorApplyFeedback` calls). See |annotator-agent|.
 
 `require("annotator.explorer")`                                *annotator.explorer*

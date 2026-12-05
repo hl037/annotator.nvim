@@ -22,11 +22,13 @@ anchor after a short debounce.
 - A side window lists annotations for the current buffer, with live,
   bidirectional cursor sync and inline comment editing.
 - Annotations persist to a per-project JSON store and survive reloads via
-  exact-match relocation (falls back to a highlighted `orphan` state if
-  ambiguous — recover it with `keymaps.relocate`'s picker, or delete it
+  a pluggable chain of relocation strategies (exact match, then fuzzy
+  per-line similarity) — falls back to a highlighted `orphan` state if
+  none succeed (recover it with `keymaps.relocate`'s picker, or delete it
   straight from the explorer, no live buffer position needed for either).
-- Export annotations to a markdown/JSON file for an AI agent, and apply the
-  agent's feedback (which annotations it handled) back into the store.
+- Export annotations to a markdown/JSON file for an AI agent; the agent
+  answers at the end of the entry (a `>>>` block, optionally `[TYPE]:`) and
+  the answers are applied back into the store.
 
 ## Install
 
@@ -46,6 +48,13 @@ then, after `plug#end()`:
 ```lua
 require("annotator").setup({})
 ```
+
+The plugin is **lazy**: `setup()` only binds your keymaps. The store is
+loaded and live tracking starts at the first annotation action (an
+annotation created, or `<CR>` in the type menu; opening the menu and
+cancelling does nothing) — so annotations from a previous session show up
+from then on, not at startup. The user commands and the other actions
+(extend, delete, ...) also switch it on.
 
 `setup({})` with no arguments enables the plugin with **no types and no
 keymaps bound** — nothing to highlight, nothing to press. Everything below
@@ -136,11 +145,30 @@ position, so they correctly ride along with any buffer edits made in the
 meantime. A change is silently skipped, rather than erroring, if it still
 wouldn't fit the buffer after that.
 
-When you want to hand annotations to an AI agent, run `:AnnotatorExport` to
-(re)generate the export file (`.annotator/export.md` by default). Once the
-agent has done its work, have it write a small feedback file listing which
-annotation ids it handled, then run `:AnnotatorApplyFeedback` to apply those
-transitions back into the store.
+An annotation is a small dialogue with an AI agent, written as plain text:
+your comment, then blocks introduced by a marker at the start of a line,
+`>>>` for an AI message and `<<<` for your answer.
+
+When you want to hand annotations to an AI agent, run `:AnnotatorExport`
+(or `:w` in the explorer window; the export file, `.annotator/export.md` by default, is written only then,
+and overwritten). Only the annotations with some content are exported,
+except the ones whose last message is the agent's (`>>>` not followed by
+`<<<`): they wait for you. The agent answers by appending, at the end of an
+annotation's entry:
+
+```
+>>> what it found / did
+[TYPE]: handled      (optional: also change the annotation's type)
+```
+
+The export starts with the list of allowed types (your configured ones);
+the agent may only switch to one of those, and only when relevant. A skill
+for Claude Code describing the protocol is in `skills/annotator/SKILL.md`
+(copy it to `~/.claude/skills/annotator/`).
+
+Nothing is imported on its own: run `:AnnotatorApplyFeedback` to apply the
+answers (a single undo step). They then appear in the explorer, where you
+can answer with a `<<<` block.
 
 ## Documentation
 

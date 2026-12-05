@@ -1,10 +1,12 @@
 local M = {}
 
 ---Persist a mutation, if the persistence module has been wired up
----(a safe no-op before `annotator.setup()` has run, e.g. in isolated tests).
+---(a safe no-op before `annotator.setup()` has run, e.g. in isolated tests,
+---and before activation: the store isn't loaded yet, saving would overwrite
+---the file on disk with an empty one).
 function M.schedule_save()
   local ok, annotator = pcall(require, "annotator")
-  if not ok or not annotator.config then return end
+  if not ok or not annotator.config or not annotator.active then return end
   local ok2, persist = pcall(require, "annotator.persist")
   if ok2 then
     persist.schedule_save(annotator.config.store)

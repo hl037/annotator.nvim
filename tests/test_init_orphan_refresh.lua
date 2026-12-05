@@ -26,6 +26,7 @@ T["setup"] = MiniTest.new_set({
   hooks = {
     pre_case = function()
       annotator.setup({ explorer = { auto_open = false } })
+      annotator.activate() -- the lazy plugin: switch it on, these tests exercise its live behavior
       store.global = store.Store.new()
       require("annotator.undo").clear()
     end,
@@ -56,6 +57,7 @@ T["setup"]["explorer re-renders the orphan badge after BufReadPost marks an anno
   -- gone) and reloading the file, triggering BufReadPost
   extmarks.detach(a.id)
   vim.cmd("doautocmd BufReadPost")
+  vim.wait(0) -- flush the vim.schedule()d relocation callback
 
   MiniTest.expect.equality(store.global:get(a.id).state, "orphan")
 

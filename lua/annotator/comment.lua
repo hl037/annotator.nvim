@@ -6,6 +6,9 @@ local M = {}
 ---@param annotation Annotation
 ---@param on_change fun(new_comment: string)
 function M.edit_inline(annotation, on_change)
+  local origin_win = vim.api.nvim_get_current_win()
+  local origin_mode = vim.api.nvim_get_mode().mode
+
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].swapfile = false
@@ -34,6 +37,21 @@ function M.edit_inline(annotation, on_change)
     on_change(table.concat(cur_lines, "\n"))
   end
 
+  -- Restore whatever window/mode was active before the popup opened, so
+  -- e.g. finishing a comment started from Insert mode drops you back into
+  -- Insert mode (not left stuck in Normal in the popup's wake).
+  local function restore_origin_mode()
+    if vim.api.nvim_get_mode().mode:match("^i") then
+      vim.cmd("stopinsert")
+    end
+    if vim.api.nvim_win_is_valid(origin_win) then
+      vim.api.nvim_set_current_win(origin_win)
+    end
+    if origin_mode:match("^i") then
+      vim.schedule(function() vim.cmd("startinsert") end)
+    end
+  end
+
   local group = vim.api.nvim_create_augroup("AnnotatorCommentEdit_" .. buf, { clear = true })
   vim.api.nvim_create_autocmd("BufLeave", {
     buffer = buf,
@@ -45,6 +63,7 @@ function M.edit_inline(annotation, on_change)
         if vim.api.nvim_win_is_valid(win) then
           vim.api.nvim_win_close(win, true)
         end
+        restore_origin_mode()
       end)
     end,
   })
@@ -59,6 +78,7 @@ function M.edit_inline(annotation, on_change)
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
     end
+    restore_origin_mode()
   end
   vim.keymap.set({ "n", "i" }, "<C-c>", close_and_commit, { buffer = buf })
 

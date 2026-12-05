@@ -3,13 +3,16 @@ local extmarks = require("annotator.extmarks")
 
 local M = {}
 
----Primitive undo operations. Only two kinds of *change* to an existing
----annotation are possible — its zone (line numbers) or its comment (text)
----— plus create/delete for the annotation's own lifecycle:
+---Primitive undo operations. Three kinds of *change* to an existing
+---annotation are possible — its zone (line numbers), its comment (text),
+---or its agent-feedback fields (type/comment) — plus create/delete for the
+---annotation's own lifecycle:
 ---  { kind = "create", bufnr, relpath, id, annotation }
 ---  { kind = "delete", bufnr, relpath, id, annotation }
 ---  { kind = "zone",    bufnr, relpath, id, start_delta, end_delta }
 ---  { kind = "comment", bufnr, relpath, id, before, after }  -- strings
+---  { kind = "fields",  id, before, after }  -- { type, comment } tables; no
+---     bufnr/relpath: feedback may touch annotations of files with no buffer
 ---
 ---"zone" ops are stored as a *delta*, not an absolute before/after
 ---position: applying them adds/subtracts that delta from the
@@ -101,23 +104,34 @@ local function apply_op(op, direction)
     if not a then return false end
     store.global:update_comment(op.id, direction == "undo" and op.before or op.after)
     return true
+  elseif op.kind == "fields" then
+    local a = store.global:get(op.id)
+    if not a then return false end
+    store.global:update_feedback(op.id, direction == "undo" and op.before or op.after)
+    -- the type drives the zone's highlight: refresh the live extmark, if any
+    extmarks.refresh(a)
+    return true
   end
   return false
 end
 
+---Re-render the explorer if it is open (on its own target when the
+---transaction has no buffer, e.g. feedback), or auto-open it for a
+---buffer-bound transaction.
 ---@param txn table[]
 local function ensure_explorer(txn)
   local bufnr = txn[1] and txn[1].bufnr
-  if not bufnr then return end
   local ok, explorer = pcall(require, "annotator.explorer")
   if not ok then return end
 
   if explorer.is_open() then
-    if explorer.state.target_bufnr == bufnr then
-      explorer.render(bufnr)
+    local target = explorer.state.target_bufnr
+    if target and vim.api.nvim_buf_is_valid(target) and (not bufnr or target == bufnr) then
+      explorer.render(target)
     end
     return
   end
+  if not bufnr then return end
 
   local ok2, annotator = pcall(require, "annotator")
   if ok2 and annotator.config and annotator.config.explorer.auto_open then
@@ -132,15 +146,23 @@ end
 function M.record(fn)
   local is_outermost = current == nil
   if is_outermost then current = {} end
-  fn()
-  if is_outermost then
-    if #current > 0 then
-      table.insert(M._undo_stack, current)
-      M._redo_stack = {}
-      ensure_explorer(current)
-    end
-    current = nil
+  if not is_outermost then
+    fn()
+    return
   end
+
+  -- `current` must never outlive this call: if `fn` (or the explorer
+  -- refresh) raised and left it set, every later record() would think it
+  -- is nested, and so never push an undo step nor refresh the explorer
+  local txn = current
+  local ok, err = pcall(fn)
+  current = nil
+  if #txn > 0 then
+    table.insert(M._undo_stack, txn)
+    M._redo_stack = {}
+  end
+  if not ok then error(err, 0) end
+  if #txn > 0 then ensure_explorer(txn) end
 end
 
 ---@param bufnr integer
@@ -181,6 +203,15 @@ function M.push_comment_change(bufnr, relpath, id, before, after)
   if not current then return end
   if before == after then return end
   table.insert(current, { kind = "comment", bufnr = bufnr, relpath = relpath, id = id, before = before, after = after })
+end
+
+---@param id string
+---@param before { type: string, comment: string }
+---@param after { type: string, comment: string }
+function M.push_fields_change(id, before, after)
+  if not current then return end
+  if before.type == after.type and before.comment == after.comment then return end
+  table.insert(current, { kind = "fields", id = id, before = before, after = after })
 end
 
 ---@return boolean undone

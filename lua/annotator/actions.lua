@@ -89,6 +89,7 @@ end
 ---@param zone { start_line: integer, end_line: integer }
 local function finish_create(bufnr, annotation_type, zone)
   local annotator = require("annotator")
+  annotator.activate() -- first real annotation action: load the store before adding to it
   local relpath = model.relpath(bufnr)
   local created
   undo.record(function()
@@ -108,6 +109,13 @@ local function finish_create(bufnr, annotation_type, zone)
 
   return created
 end
+
+---NOTE on lazy activation: the plugin only does real work (store load,
+---live tracking, relocation, persistence hooks) once `annotator.activate()`
+---has run. `create` deliberately does NOT activate by itself: merely opening
+---the type menu (and cancelling it) must stay free. It activates when a type
+---is actually chosen (`finish_create`) or when <CR> toggles the explorer
+---(`explorer.open`); every other entry point below activates on entry.
 
 ---Create an annotation at the cursor (normal mode) or over `zone` (visual
 ---mode, resolved by the caller before this is invoked).
@@ -166,6 +174,7 @@ end
 ---Extend the *previous* annotation's end boundary forward to the cursor.
 ---@param bufnr integer
 function M.extend_forward(bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
   local relpath = model.relpath(bufnr)
@@ -186,6 +195,7 @@ end
 ---Extend the *next* annotation's start boundary backward to the cursor.
 ---@param bufnr integer
 function M.extend_backward(bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
   local relpath = model.relpath(bufnr)
@@ -214,6 +224,7 @@ end
 ---@param cursor_line integer
 ---@return Annotation|nil
 function M.find_at_cursor(bufnr, cursor_line)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local relpath = model.relpath(bufnr)
   for _, a in ipairs(store.global:for_file(relpath)) do
@@ -229,6 +240,7 @@ end
 ---(or before) the start.
 ---@param bufnr integer
 function M.shrink_forward(bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
   local a = M.find_at_cursor(bufnr, cursor_line)
@@ -250,6 +262,7 @@ end
 ---after) the end.
 ---@param bufnr integer
 function M.shrink_backward(bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
   local a = M.find_at_cursor(bufnr, cursor_line)
@@ -269,6 +282,7 @@ end
 ---Open the comment editor for the annotation under/around the cursor.
 ---@param bufnr integer
 function M.edit_comment(bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
   local a = M.find_at_cursor(bufnr, cursor_line)
@@ -285,6 +299,7 @@ end
 ---@param bufnr integer buffer to (re-)attach an extmark into if this delete is later undone
 ---@return boolean deleted
 function M.delete_by_id(id, bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local a = store.global:get(id)
   if not a then return false end
@@ -304,6 +319,7 @@ end
 ---@param bufnr integer
 ---@return boolean deleted
 function M.delete(bufnr)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
   local a = M.find_at_cursor(bufnr, cursor_line)
@@ -320,6 +336,7 @@ end
 ---@param zone { start_line: integer, end_line: integer }
 ---@return boolean relocated
 function M.relocate_to(id, bufnr, zone)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   local a = store.global:get(id)
   if not a then return false end
@@ -349,6 +366,7 @@ end
 ---@param bufnr integer
 ---@param zone { start_line: integer, end_line: integer }|nil
 function M.relocate(bufnr, zone)
+  require("annotator").activate()
   bufnr = resolve_bufnr(bufnr)
   zone = zone or (function()
     local line = vim.api.nvim_win_get_cursor(0)[1]

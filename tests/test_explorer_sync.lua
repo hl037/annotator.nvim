@@ -18,6 +18,7 @@ T["setup"] = MiniTest.new_set({
   hooks = {
     pre_case = function()
       annotator.setup({ explorer = { auto_open = false } }) -- these tests manage the explorer window explicitly
+      annotator.activate() -- the lazy plugin: switch it on, these tests exercise its live behavior
       store.global = store.Store.new()
       require("annotator.undo").clear()
     end,

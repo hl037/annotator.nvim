@@ -13,7 +13,7 @@ local M = {}
 ---@field file string
 ---@field type string
 ---@field state "active"|"orphan"|"handled"|"dismissed"
----@field comment string
+---@field comment string the whole dialogue: the user's comment, then `>>>` / `<<<` blocks (see dialogue.lua)
 ---@field zone { start_line: integer, end_line: integer }
 ---@field anchor Anchor|nil
 ---@field created_at integer

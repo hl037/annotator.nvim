@@ -16,3 +16,11 @@ vim.opt.runtimepath:append(mini_path)
 vim.opt.runtimepath:append(root)
 
 require("mini.test").setup()
+
+-- Hermetic store/export: the defaults point at <cwd>/.annotator/, i.e. the
+-- repo's own files, which activation would load and the suite would rewrite.
+local scratch = vim.fn.tempname()
+vim.fn.mkdir(scratch, "p")
+local defaults = require("annotator.config").defaults
+defaults.store.path = scratch .. "/store.json"
+defaults.store.export_path = scratch .. "/export.md"

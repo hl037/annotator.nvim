@@ -1,5 +1,6 @@
 local store = require("annotator.store")
 local model = require("annotator.model")
+local dialogue = require("annotator.dialogue")
 
 local M = {}
 
@@ -20,7 +21,66 @@ M.state = {
 }
 
 local ns = vim.api.nvim_create_namespace("annotator_explorer")
+
+-- Indentation is a DISPLAY layer, never part of the stored text:
+--  * the user's text lines are shown indented by BODY_INDENT;
+--  * dialogue marker lines (`>>> ` / `<<< `, see dialogue.lua) are shown at
+--    column 0, so the structure of the conversation stands out;
+--  * reading the buffer back removes that display indent, so nothing of it
+--    reaches the store (or the export).
+-- Lines typed or pasted without the indent are put back in shape by
+-- `normalize_indentation` once the edit is done.
 local BODY_INDENT = "    "
+
+---How a stored dialogue line is shown.
+---@param line string
+---@return string
+local function display_line(line)
+  if dialogue.marker(line) then
+    -- a marker alone keeps a trailing space, so typing after it just works
+    return (line == dialogue.AI or line == dialogue.USER) and (line .. " ") or line
+  end
+  return BODY_INDENT .. line
+end
+
+---Inverse of `display_line`: the stored text of a buffer line. Removes the
+---display indent when the line has it (a line without it is content as
+---typed); a marker alone loses its trailing spaces.
+---@param line string
+---@return string
+local function stored_line(line)
+  if line:sub(1, #BODY_INDENT) == BODY_INDENT then line = line:sub(#BODY_INDENT + 1) end
+  local tag = line:match("^(%S+)%s+$")
+  if tag == dialogue.AI or tag == dialogue.USER then return tag end
+  return line
+end
+
+---Put one body line in shape (the display form of what the user typed):
+---  - a marker (`>>>`/`<<<`, typed with at most the display indent before
+---    it) goes to column 0 and is followed by a space, added if missing
+---    (`<<<text` -> `<<< text`; not for `<<<<`, nor for text indented more
+---    than the display indent, which is not a marker);
+---  - a blank line becomes exactly the display indent;
+---  - any other line without the display indent gets it.
+---@param line string
+---@return string
+local function normalized_line(line)
+  local lead = line:match("^ *")
+  if #lead <= #BODY_INDENT then
+    local rest_of_line = line:sub(#lead + 1)
+    for _, tag in ipairs({ dialogue.AI, dialogue.USER }) do
+      if rest_of_line:sub(1, #tag) == tag then
+        local rest = rest_of_line:sub(#tag + 1)
+        if rest == "" then return tag .. " " end
+        if rest:match("^%s") then return tag .. rest end
+        if #lead == 0 and not rest:match("^[<>]") then return tag .. " " .. rest end
+      end
+    end
+  end
+  if not line:match("%S") then return BODY_INDENT end
+  if line:sub(1, #BODY_INDENT) ~= BODY_INDENT then return BODY_INDENT .. line end
+  return line
+end
 
 ---Delete the annotation whose block the cursor is currently in (works for
 ---orphans too: this looks it up by id, not by a live extmark).
@@ -36,7 +96,10 @@ local function ensure_buffer()
     return M.state.bufnr
   end
   local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].buftype = "nofile"
+  -- "acwrite": `:w` is allowed and handled by us (BufWriteCmd below, on this
+  -- buffer only) instead of failing on a "nofile" buffer. It needs a name.
+  vim.bo[buf].buftype = "acwrite"
+  pcall(vim.api.nvim_buf_set_name, buf, "annotator://explorer")
   vim.bo[buf].swapfile = false
   vim.bo[buf].bufhidden = "hide"
   vim.bo[buf].filetype = "annotator-explorer"
@@ -70,6 +133,49 @@ local function ensure_buffer()
     end
   end, { buffer = buf, desc = "Annotator: delete annotation (header/separator) or comment line" })
 
+  -- `o` on the last line of an AI message (`>>>` block) opens the user's
+  -- answer: the new line starts with the `<<< ` marker, ready to type after.
+  -- Anywhere else (or with a count) it is a plain `o`.
+  vim.keymap.set("n", "o", function()
+    local function plain() vim.api.nvim_feedkeys(vim.v.count1 > 1 and (vim.v.count1 .. "o") or "o", "n", false) end
+    if vim.v.count > 0 then return plain() end
+    local line0 = vim.api.nvim_win_get_cursor(0)[1] - 1
+    local block = M.block_at_line(line0)
+    if not block then return plain() end
+    local bounds = M.block_bounds(block)
+    if line0 < bounds.body_first or line0 > bounds.body_last then return plain() end
+
+    local body = vim.api.nvim_buf_get_lines(buf, bounds.body_first, bounds.body_last + 1, false)
+    local idx = line0 - bounds.body_first + 1
+    local role = "user"
+    for i = 1, idx do
+      role = dialogue.marker(stored_line(body[i])) or role
+    end
+    local next_line = body[idx + 1]
+    if role == "ai" and (next_line == nil or dialogue.marker(stored_line(next_line))) then
+      local answer = dialogue.USER .. " "
+      vim.api.nvim_buf_set_lines(buf, line0 + 1, line0 + 1, false, { answer })
+      vim.api.nvim_win_set_cursor(0, { line0 + 2, #answer })
+      vim.cmd("startinsert!")
+    else
+      plain()
+    end
+  end, { buffer = buf, desc = "Annotator: open a line (a <<< answer after an AI message)" })
+
+  -- `:w` in the explorer exports the annotations for the agent (the same as
+  -- `:AnnotatorExport`). Edits made here already go straight to the store, so
+  -- there is nothing else to write; the buffer never counts as modified (see
+  -- `render` and `sync.on_explorer_text_changed`), so `:q` never complains.
+  vim.api.nvim_create_autocmd("BufWriteCmd", {
+    buffer = buf,
+    callback = function()
+      local cfg = require("annotator").config.store
+      require("annotator.persist.export").regenerate(cfg)
+      vim.bo[buf].modified = false
+      vim.notify("annotator: exported to " .. cfg.export_path)
+    end,
+  })
+
   M.state.bufnr = buf
   return buf
 end
@@ -83,6 +189,7 @@ end
 function M.open(target_bufnr)
   if M.is_open() then return end
   local annotator = require("annotator")
+  annotator.activate()
   local cfg = annotator.config.explorer
   M.state.target_bufnr = target_bufnr or vim.api.nvim_get_current_buf()
   M.state.target_winid = vim.api.nvim_get_current_win()
@@ -93,6 +200,17 @@ function M.open(target_bufnr)
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, buf)
   M.state.winid = win
+  -- the `>>>` marker of an AI message is concealed and drawn as one
+  -- character (see syntax/annotator-explorer.vim); it is shown raw on the
+  -- cursor line in insert mode so it stays editable
+  vim.wo[win].conceallevel = 2
+  vim.wo[win].concealcursor = "nc"
+  -- a concealed character is drawn with the `Conceal` group, not with the
+  -- syntax group of the text it replaces: remap it, for this window only,
+  -- to the marker's own group so the `↳` is coloured like the marker
+  vim.api.nvim_set_hl(0, "AnnotatorExplorerAiTag", { default = true, link = "Special" })
+  vim.wo[win].winhighlight = "Conceal:AnnotatorExplorerAiTag"
+  vim.wo[win].wrap = true
 
   -- the same keymap the main buffer uses to delete an annotation also
   -- deletes the one under the cursor here, from anywhere in its block;
@@ -160,7 +278,7 @@ function M.render(target_bufnr)
     table.insert(lines, "")
 
     for _, cline in ipairs(comment_lines) do
-      table.insert(lines, BODY_INDENT .. cline)
+      table.insert(lines, display_line(cline))
     end
 
     table.insert(lines, "") -- separator
@@ -183,8 +301,10 @@ function M.render(target_bufnr)
       virt_text_pos = "overlay",
     })
     b.header_line = nil -- stale the instant the buffer changes; use live_header_line() instead
+
   end
   M.state.blocks = blocks
+  vim.bo[buf].modified = false
   M.state.suppress = false
 end
 
@@ -281,7 +401,8 @@ function M.is_structure_valid()
 end
 
 ---Reconstruct the full (possibly multi-line) comment text for `block`
----from its current body lines.
+---from its current body lines. This is the whole dialogue (user comment,
+---`>>>` AI messages, `<<<` user answers), edited as plain text.
 ---@param block ExplorerBlock
 ---@return string
 function M.read_comment(block)
@@ -290,9 +411,44 @@ function M.read_comment(block)
   if bounds.body_last < bounds.body_first then return "" end
   local body_lines = vim.api.nvim_buf_get_lines(M.state.bufnr, bounds.body_first, bounds.body_last + 1, false)
   for i, l in ipairs(body_lines) do
-    body_lines[i] = l:sub(#BODY_INDENT + 1)
+    body_lines[i] = stored_line(l)
   end
   return table.concat(body_lines, "\n")
+end
+
+---Re-indent what the user typed or pasted without the display indent (see
+---`normalized_line`), in every block, keeping the cursor on its text. Called
+---once an edit is done (leaving Insert mode, normal-mode changes), never
+---while typing. Only touches lines of block bodies.
+function M.normalize_indentation()
+  local buf = M.state.bufnr
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then return end
+  local cur_row, cur_col
+  if vim.api.nvim_get_current_buf() == buf then
+    local pos = vim.api.nvim_win_get_cursor(0)
+    cur_row, cur_col = pos[1] - 1, pos[2]
+  end
+
+  local was_suppressed = M.state.suppress
+  M.state.suppress = true
+  for _, block in ipairs(M.state.blocks) do
+    local bounds = M.block_bounds(block)
+    if bounds.body_last >= bounds.body_first then
+      local lines = vim.api.nvim_buf_get_lines(buf, bounds.body_first, bounds.body_last + 1, false)
+      for i, l in ipairs(lines) do
+        local fixed = normalized_line(l)
+        if fixed ~= l then
+          local row = bounds.body_first + i - 1
+          vim.api.nvim_buf_set_lines(buf, row, row + 1, false, { fixed })
+          if row == cur_row then
+            vim.api.nvim_win_set_cursor(0, { row + 1, math.max(0, math.min(cur_col + #fixed - #l, #fixed)) })
+          end
+        end
+      end
+    end
+  end
+  vim.bo[buf].modified = false
+  M.state.suppress = was_suppressed
 end
 
 ---Refresh `block`'s header virt_text (the `[title] relpath:start,end`

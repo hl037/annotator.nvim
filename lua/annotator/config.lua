@@ -53,13 +53,29 @@ M.defaults = {
   orphan = {
     hl = { link = "DiagnosticError" },
   },
+  -- Relocation strategies tried in order (on BufReadPost, for annotations
+  -- without a live extmark) — the first one to propose a zone wins.
+  -- Pluggable: `require("annotator.relocate_strategies").register(name, fn)`
+  -- then add `name` here. Built-in:
+  --   "exact"           byte-exact match, must be unambiguous
+  --   "line_similarity" per-line edit-distance similarity over a sliding
+  --                     window (tolerates small in-line edits, e.g. an
+  --                     added argument, that break an exact match)
+  -- NOTE: this is a Lua *list*, and config merging is index-by-index, not
+  -- a wholesale replace — to disable a strategy, set the whole list
+  -- rather than expecting a shorter one to drop entries from the default.
+  relocate = {
+    strategies = { "exact", "line_similarity" },
+    strategy_opts = {
+      line_similarity = { min_similarity = 0.75, min_margin = 0.1 },
+    },
+  },
   store = {
     path = vim.fn.getcwd() .. "/.annotator/store.json",
     export_path = vim.fn.getcwd() .. "/.annotator/export.md",
     export_format = "markdown", -- "markdown" | "json"
     -- nil/absent = export all types; otherwise a list of type names to include
     export_types = nil,
-    feedback_path = vim.fn.getcwd() .. "/.annotator/feedback.json",
     debounce_ms = 300,
   },
   explorer = {

@@ -100,6 +100,9 @@ end
 
 function M.on_explorer_text_changed()
   if explorer.state.suppress then return end
+  -- the edit is applied to the store right below: nothing is left "unsaved"
+  -- in this buffer (it would make `:q` fail); `:w` exports, see explorer.ensure_buffer
+  vim.bo[explorer.state.bufnr].modified = false
 
   -- checked before anything else: an edit that landed on a protected
   -- header/separator line (typed into it, deleted it, split it) would
@@ -111,6 +114,12 @@ function M.on_explorer_text_changed()
     }, true, {})
     explorer.render(explorer.state.target_bufnr)
     return
+  end
+
+  -- re-indent what was typed/pasted without the display indent, but never
+  -- under the user's fingers while they are still typing (see InsertLeave)
+  if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+    explorer.normalize_indentation()
   end
 
   local cursor_line0 = vim.api.nvim_win_get_cursor(0)[1] - 1
@@ -155,6 +164,12 @@ function M.attach()
       callback = M.on_explorer_cursor_moved,
     })
     vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
+      group = group,
+      buffer = explorer.state.bufnr,
+      callback = M.on_explorer_text_changed,
+    })
+    -- the edit is over: now is the time to fix the indentation / markers
+    vim.api.nvim_create_autocmd("InsertLeave", {
       group = group,
       buffer = explorer.state.bufnr,
       callback = M.on_explorer_text_changed,

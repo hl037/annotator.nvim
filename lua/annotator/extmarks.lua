@@ -47,6 +47,17 @@ function M.reattach(bufnr, annotation)
   M.attach(bufnr, annotation)
 end
 
+---Recreate `annotation`'s extmark in whatever buffer it currently lives in
+---(use after a change that affects its look, e.g. its type's highlight).
+---No-op for an annotation with no live extmark (orphan, buffer not loaded).
+---@param annotation Annotation
+function M.refresh(annotation)
+  local entry = M._by_id[annotation.id]
+  if entry and vim.api.nvim_buf_is_valid(entry.bufnr) then
+    M.reattach(entry.bufnr, annotation)
+  end
+end
+
 ---Read the extmark's live position and return it as a 1-indexed inclusive
 ---zone, or nil if the annotation has no live extmark.
 ---@param annotation_id string

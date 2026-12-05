@@ -1,4 +1,5 @@
 local store = require("annotator.store")
+local dialogue = require("annotator.dialogue")
 
 local M = {}
 
@@ -13,7 +14,15 @@ local function type_allowed(annotation_type, filter)
   return false
 end
 
----Regenerate the agent export file from the current in-memory store.
+---Write the agent export file from the current in-memory store,
+---overwriting the previous one. Runs only on an explicit export
+---(`:AnnotatorExport`), never on save: the file is a stable snapshot the
+---agent answers in (see `persist/feedback.lua`). Pending, not-yet-applied
+---answers in the old file are overwritten.
+---
+---Only annotations the agent has something to do with are exported: those
+---with some content, except the ones whose dialogue ends with an AI message
+---(`>>>` not followed by a `<<<`), which wait for the user (`dialogue.lua`).
 ---@param cfg table config.store
 ---@param opts { types: string[]|nil }|nil overrides `cfg.export_types` when given
 function M.regenerate(cfg, opts)
@@ -29,7 +38,7 @@ function M.regenerate(cfg, opts)
 
   for _, relpath in ipairs(relpaths) do
     for _, a in ipairs(store.global:for_file(relpath)) do
-      if type_allowed(a.type, filter) then
+      if type_allowed(a.type, filter) and dialogue.exportable(a.comment) then
         if cfg.export_format == "json" then
           table.insert(lines, vim.json.encode({
             id = a.id,
@@ -43,11 +52,28 @@ function M.regenerate(cfg, opts)
         else
           table.insert(lines, string.format("## [%s] %s (%s:%d-%d)", a.id, a.type, relpath, a.zone.start_line, a.zone.end_line))
           table.insert(lines, "")
-          table.insert(lines, a.comment)
+          -- one table item per line: writefile() turns a "\n" inside an item into a NUL byte
+          vim.list_extend(lines, vim.split(a.comment, "\n", { plain = true }))
           table.insert(lines, "")
         end
       end
     end
+  end
+
+  if cfg.export_format ~= "json" then
+    local names = {}
+    for _, def in ipairs(require("annotator.types").list()) do
+      table.insert(names, "`" .. def.name .. "`")
+    end
+    table.insert(lines, 1, "# Annotator export")
+    table.insert(lines, 2, "")
+    table.insert(lines, 3, "Allowed types for `[TYPE]:` " .. (#names > 0 and table.concat(names, ", ") or "(none)")
+      .. ". Change a type only when relevant; any other type is rejected.")
+    table.insert(lines, 4, "Answer by appending, at the end of an annotation's section, a block starting with `>>>` (a line "
+      .. "`>>> text`, the message may continue on the following lines), optionally followed by `[TYPE]: <allowed type>`. "
+      .. "`<<<` blocks are the user's: never write one, never edit what is above your block.")
+    table.insert(lines, 5, "Only annotations waiting for you are listed (the ones whose last message is yours are left out).")
+    table.insert(lines, 6, "")
   end
 
   local dir = vim.fn.fnamemodify(cfg.export_path, ":h")

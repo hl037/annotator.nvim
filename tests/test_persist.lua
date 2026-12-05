@@ -12,7 +12,6 @@ local function tmp_cfg()
     export_path = dir .. "/export.md",
     export_format = "markdown",
     export_types = nil,
-    feedback_path = dir .. "/feedback.json",
     debounce_ms = 300,
   }
 end
@@ -62,15 +61,13 @@ T["setup"]["load() tolerates a corrupt store file, warns and leaves store empty"
   MiniTest.expect.equality(vim.tbl_count(store.global.by_id), 0)
 end
 
-T["setup"]["save_now() also regenerates the export file"] = function()
+T["setup"]["save_now() does not write the export file (explicit export only)"] = function()
   local cfg = tmp_cfg()
   local a = model.new_annotation({ file = "foo.lua", type = "todo", zone = { start_line = 1, end_line = 1 } })
   a.comment = "export me"
   store.global:add(a)
   persist.save_now(cfg)
-  MiniTest.expect.equality(vim.fn.filereadable(cfg.export_path), 1)
-  local content = table.concat(vim.fn.readfile(cfg.export_path), "\n")
-  MiniTest.expect.equality(content:find(a.id, 1, true) ~= nil, true)
+  MiniTest.expect.equality(vim.fn.filereadable(cfg.export_path), 0)
 end
 
 return T
